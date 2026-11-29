@@ -1,6 +1,6 @@
 """clinic-face-ai — FastAPI backend for face diagnosis (step 1).
 
-Serves the GlowAI-pink UI from static/ and exposes the analysis API.
+Serves the dark studio UI from static/ and exposes the analysis API.
 POST /api/analyze calls the vision model through the gateway when it is
 configured, else it returns DEMO data. POST /api/simulate builds the real
 after-photo with the image model — enabled since the face-preservation
@@ -19,6 +19,7 @@ noticeable). It never returns a dosage in units or a medical diagnosis.
 The doctor sets the exact amount.
 """
 
+import asyncio
 import base64
 import json
 import os
@@ -28,6 +29,23 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(title="clinic-face-ai")
+
+# Paths are absolute from this file, not from the working directory: the app
+# used to crash at import (StaticFiles "directory 'static' does not exist")
+# whenever uvicorn was started from anywhere but the project folder.
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+STATIC_DIR = os.path.join(BASE_DIR, "static")
+
+
+def _clean_env(name: str, default: str = "") -> str:
+    """Read an env var, stripping the junk Windows .env loaders leave behind.
+
+    run.bat's `for /f` loader keeps surrounding quotes and spaces, so a key
+    pasted as "hsurr:..." (with quotes) would reach the gateway with the
+    quotes still on and fail with 401. A real key/URL never starts or ends
+    with a quote or a space, so stripping both is safe.
+    """
+    return os.environ.get(name, default).strip().strip('"').strip("'").strip()
 
 # Real gateway config — all from environment, never hard-code a key here.
 # Hormouz (primary): AI_GATEWAY_BASE_URL=https://api.hormouz.net/v1
@@ -39,10 +57,22 @@ app = FastAPI(title="clinic-face-ai")
 # (lips clearly fuller) with no color drift, where Lite did almost nothing.
 # Gisoo (backup for analysis only): AI_GATEWAY_BASE_URL=https://ir.gisoo.pro/api/v1
 #   with AI_VISION_MODEL=gemini-3.1-flash-lite (no google/ prefix there).
-GATEWAY_BASE_URL = os.environ.get("AI_GATEWAY_BASE_URL", "https://api.hormouz.net/v1")
-GATEWAY_API_KEY = os.environ.get("AI_GATEWAY_API_KEY", "")
-VISION_MODEL = os.environ.get("AI_VISION_MODEL", "google/gemini-3.1-flash-lite")
-IMAGE_MODEL = os.environ.get("AI_IMAGE_MODEL", "google/gemini-3-pro-image")
+GATEWAY_BASE_URL = _clean_env("AI_GATEWAY_BASE_URL", "https://api.hormouz.net/v1")
+GATEWAY_API_KEY = _clean_env("AI_GATEWAY_API_KEY")
+VISION_MODEL = _clean_env("AI_VISION_MODEL", "google/gemini-3.1-flash-lite")
+IMAGE_MODEL = _clean_env("AI_IMAGE_MODEL", "google/gemini-3-pro-image")
+
+# What one real after-photo costs with the current image model — shown in
+# the UI so the text never lies after a model switch (Pro $0.13-0.25, 2.1
+# ~$0.05). Prices are list prices; the gateway dashboard is the truth.
+IMAGE_COST_NOTES = {
+    "google/gemini-3-pro-image": "هر عکس واقعی «بعد» با مدل پرو حدود ۰٫۱۳ تا ۰٫۲۵ دلار هزینه دارد.",
+    "google/gemini-nano-banana-2.1": "هر عکس واقعی «بعد» با مدل نانو بنانا ۲٫۱ حدود ۰٫۰۵ دلار هزینه دارد.",
+    "google/gemini-3.1-flash-lite-image": "هر عکس واقعی «بعد» با مدل لایت حدود ۰٫۰۳ دلار هزینه دارد.",
+}
+IMAGE_COST_NOTE = IMAGE_COST_NOTES.get(
+    IMAGE_MODEL, "هزینه‌ی هر عکس واقعی «بعد» را در داشبورد درگاه ببینید."
+)
 
 ANALYZE_SYSTEM_PROMPT = (
     "You are an experienced aesthetic dermatologist with 15 years of clinical "
@@ -145,11 +175,14 @@ DISCLAIMER = (
 def _client():
     from openai import OpenAI
 
-    return OpenAI(base_url=GATEWAY_BASE_URL, api_key=GATEWAY_API_KEY)
+    # timeout=180: a hung gateway call must fail instead of blocking the
+    # server forever (the UI gives up after 120s/180s anyway).
+    return OpenAI(base_url=GATEWAY_BASE_URL, api_key=GATEWAY_API_KEY, timeout=180.0)
 
 
 def _data_url(image_bytes: bytes) -> str:
-    return "data:image/jpeg;base64," + base64.b64encode(image_bytes).decode()
+    mime = "image/png" if image_bytes[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg"
+    return f"data:{mime};base64," + base64.b64encode(image_bytes).decode()
 
 
 def _image_dimensions(image_bytes: bytes):
@@ -189,6 +222,8 @@ def _photo_gate_error(image_bytes: bytes):
     if dims is None:
         return "not_an_image"
     w, h = dims
+    if len(image_bytes) > 10_000_000:
+        return "عکس خیلی بزرگ است — لطفاً عکس کوچک‌تر از ۱۰ مگابایت بفرستید."
     if len(image_bytes) < 12_000:
         return "عکس خیلی کم‌حجم است — لطفاً عکس بزرگ‌تر و بدون فشرده‌سازی زیاد بفرستید."
     if min(w, h) < 240 or max(w, h) < 480:
@@ -206,31 +241,46 @@ ZONE_NAMES = {
 }
 
 
-def _normalize_analysis(d: dict) -> dict:
-    """Guarantee every model field the frontend interpolates is a string.
+def _to_int(v, default=0):
+    """Parse a model number that may arrive as a string ("85") or a float."""
+    try:
+        return int(float(v))
+    except (TypeError, ValueError):
+        return default
 
-    The model sometimes omits a zone `note` — the frontend then rendered the
-    literal word "undefined" ("پیشانی: 85٪ — undefined"). Fill every missing
-    text field with "" so that can never happen again.
+
+def _normalize_analysis(d: dict) -> dict:
+    """Guarantee every model field the frontend interpolates is a string,
+    and every number the frontend sorts or counts on is really a number.
+
+    The model sometimes returns zone `id` / `priority` / `value` as strings
+    ("3", "1", "85"). That used to break two things at once: in
+    _merge_analyses a string id never matched its int twin (same zone counted
+    twice), and sorting mixed str/int priorities raised TypeError and failed
+    the whole analysis. Coercing here fixes both, since every gateway result
+    is normalized before it is merged. A missing text field becomes "" so the
+    frontend can never render the literal word "undefined" again.
     """
+    d["glow_score"] = _clamp(_to_int(d.get("glow_score"), 0))
     for z in d.get("zones") or []:
+        z["id"] = _to_int(z.get("id"), 0)
         z["name"] = z.get("name") or ZONE_NAMES.get(z.get("id"), "")
         z["note"] = z.get("note") or ""
-        if not isinstance(z.get("value"), (int, float)):
-            z["value"] = 0
+        z["value"] = _clamp(_to_int(z.get("value"), 0))
     for m in d.get("metrics") or []:
         m["label"] = m.get("label") or ""
         m["evidence"] = m.get("evidence") or ""
-        if not isinstance(m.get("value"), (int, float)):
-            m["value"] = 0
+        m["value"] = _clamp(_to_int(m.get("value"), 0))
     for t in d.get("treatments") or []:
         t["name"] = t.get("name") or ""
         t["zone"] = t.get("zone") or ""
+        t["priority"] = _to_int(t.get("priority"), 9)
         if t.get("intensity") not in ("خفیف", "ملایم", "محسوس", "متعادل"):
             t["intensity"] = "ملایم"
     d["overall_impression"] = d.get("overall_impression") or ""
     d["do_not_touch"] = [x for x in (d.get("do_not_touch") or []) if x]
     q = d.get("photo_quality") or {}
+    q["ok"] = bool(q.get("ok", True))
     q["note"] = q.get("note") or ""
     d["photo_quality"] = q
     return d
@@ -273,14 +323,11 @@ def _merge_analyses(first: dict, second: dict) -> dict:
         for item in second.get(key) or []:
             if item.get("key", item.get("id")) not in seen_keys:
                 out.append(item)
-        if key == "zones":
-            out.sort(key=lambda z: z.get("id") or 0)
         merged[key] = out
     seen = {t.get("id") for t in first.get("treatments") or []}
     merged["treatments"] = list(first.get("treatments") or []) + [
         t for t in (second.get("treatments") or []) if t.get("id") not in seen
     ]
-    merged["treatments"].sort(key=lambda t: t.get("priority") or 9)
     merged["overall_impression"] = (
         first.get("overall_impression") or second.get("overall_impression") or ""
     )
@@ -301,16 +348,28 @@ def _merge_analyses(first: dict, second: dict) -> dict:
             "دو بار تحلیل نتیجه‌های متفاوتی داد (اختلاف بیش از ۱۵) — "
             "به این عددها با احتیاط نگاه کنید و عکس بهتری بگیرید."
         )
-    return _normalize_analysis(merged)
+    merged = _normalize_analysis(merged)
+    # Sort AFTER normalizing: ids/priorities are ints now, so the sort is
+    # both safe and actually ordered. (Sorting before normalizing used to
+    # leave a string "3" — sorted as 0 — sitting ahead of zone 1 once it
+    # became the int 3.)
+    merged["zones"] = sorted(
+        merged.get("zones") or [],
+        key=lambda z: z.get("id") if isinstance(z.get("id"), (int, float)) else 0,
+    )
+    merged["treatments"] = sorted(
+        merged.get("treatments") or [],
+        key=lambda t: t.get("priority") if isinstance(t.get("priority"), (int, float)) else 9,
+    )
+    return merged
 
 
-async def gateway_analysis(image_bytes: bytes):
-    """Call the vision model through the gateway. Raises on failure.
-
-    temperature=0: the clinic needs the same photo to score the same twice.
-    """
-    client = _client()
-    resp = client.chat.completions.create(
+def _call_vision(client, image_bytes: bytes):
+    """Sync vision call. It runs in a thread (see gateway_analysis): the
+    OpenAI SDK is synchronous, and calling it directly from an async
+    function would block the server's event loop for the whole ~20s call —
+    /api/health and every other request would hang meanwhile."""
+    return client.chat.completions.create(
         model=VISION_MODEL,
         messages=[
             {"role": "system", "content": ANALYZE_SYSTEM_PROMPT},
@@ -325,27 +384,49 @@ async def gateway_analysis(image_bytes: bytes):
         response_format={"type": "json_object"},
         temperature=0,
     )
+
+
+async def gateway_analysis(image_bytes: bytes):
+    """Call the vision model through the gateway. Raises on failure.
+
+    temperature=0: the clinic needs the same photo to score the same twice.
+    """
+    client = _client()
+    resp = await asyncio.to_thread(_call_vision, client, image_bytes)
     result = json.loads(resp.choices[0].message.content)
     result["demo"] = False
     result["disclaimer"] = (
         "نتیجه پیش‌نمایش است، نه تضمین نتیجه؛ مقدار دقیق (واحد / حجم) را فقط پزشک تعیین می‌کند."
     )
     result["hydration_note"] = HYDRATION_NOTE
+    result["image_cost_note"] = IMAGE_COST_NOTE
     return _normalize_analysis(result)
 
 
 async def gateway_analysis_twice(image_bytes: bytes):
-    """Two runs, averaged — see _merge_analyses. If one run fails, use the
-    other alone and say so instead of failing the whole analysis."""
-    first = await gateway_analysis(image_bytes)
-    try:
-        second = await gateway_analysis(image_bytes)
-    except Exception:
-        first["runs"] = 1
-        first["agreement"] = "single"
-        first["agreement_note"] = "تحلیل دوم انجام نشد — فقط یک بار تحلیل شد."
-        return first
-    return _merge_analyses(first, second)
+    """Two runs, averaged — see _merge_analyses. A run that fails does not
+    fail the analysis: keep the successful runs (up to 2 attempts) and use
+    one alone with a note if only one succeeded. Only if both fail does the
+    error reach the endpoint. (The first run used to be unprotected, so one
+    transient gateway error failed the whole analysis.)"""
+    results = []
+    last_exc = None
+    for _ in range(2):
+        try:
+            results.append(await gateway_analysis(image_bytes))
+        except Exception as exc:
+            last_exc = exc
+        if len(results) == 2:
+            break
+    if len(results) == 2:
+        return _merge_analyses(results[0], results[1])
+    if len(results) == 1:
+        only = results[0]
+        only["runs"] = 1
+        only["agreement"] = "single"
+        only["agreement_note"] = "تحلیل دوم انجام نشد — فقط یک بار تحلیل شد."
+        return only
+    raise last_exc
 
 
 # One step gentler: the "ملایم" preview level downgrades every chosen intensity,
@@ -392,18 +473,7 @@ async def gateway_simulate(image_bytes: bytes, treatments: list, preview: str = 
         "the same. Photorealistic, no cartoon look."
     )
     client = _client()
-    resp = client.chat.completions.create(
-        model=IMAGE_MODEL,
-        messages=[
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": prompt},
-                    {"type": "image_url", "image_url": {"url": _data_url(image_bytes)}},
-                ],
-            }
-        ],
-    )
+    resp = await asyncio.to_thread(_call_image, client, image_bytes, prompt)
     raw = resp.model_dump()
     images = raw["choices"][0]["message"].get("images") or []
     if not images:
@@ -415,6 +485,22 @@ async def gateway_simulate(image_bytes: bytes, treatments: list, preview: str = 
         "disclaimer": DISCLAIMER
         + " پیش‌نمایش جهت تغییر را نشان می‌دهد، نه نتیجه‌ی دقیق بعد از تزریق.",
     }
+
+
+def _call_image(client, image_bytes: bytes, prompt: str):
+    """Sync image call — runs in a thread, same reason as _call_vision."""
+    return client.chat.completions.create(
+        model=IMAGE_MODEL,
+        messages=[
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": _data_url(image_bytes)}},
+                ],
+            }
+        ],
+    )
 
 
 def demo_analysis():
@@ -468,13 +554,14 @@ def demo_analysis():
         "agreement": "high",
         "runs": 2,
         "hydration_note": HYDRATION_NOTE,
+        "image_cost_note": IMAGE_COST_NOTE,
         "disclaimer": "نتیجه نمایشی است، نه تضمین نتیجه؛ مقدار دقیق (واحد / حجم) را فقط پزشک تعیین می‌کند.",
     }
 
 
 @app.get("/")
 async def index():
-    return FileResponse("static/index.html")
+    return FileResponse(os.path.join(STATIC_DIR, "index.html"))
 
 
 @app.get("/api/health")
@@ -494,8 +581,9 @@ async def analyze(file: UploadFile = File(...)):
         try:
             return await gateway_analysis_twice(image_bytes)
         except Exception as exc:  # gateway down / bad key: fail loudly, no fake data
+            print(f"analyze gateway failed: {exc}", flush=True)
             return {"error": f"gateway failed: {exc}"}
-    return demo_analysis()
+    return _normalize_analysis(demo_analysis())
 
 
 @app.post("/api/simulate")
@@ -529,10 +617,13 @@ async def simulate(
         selected = json.loads(treatments)
     except json.JSONDecodeError:
         return {"error": "bad_treatments", "message": "treatments باید JSON معتبر باشد."}
+    if not isinstance(selected, list):
+        return {"error": "bad_treatments", "message": "treatments باید یک لیست باشد."}
     try:
         return await gateway_simulate(image_bytes, selected, preview)
     except Exception as exc:
+        print(f"simulate gateway failed: {exc}", flush=True)
         return {"error": f"gateway failed: {exc}"}
 
 
-app.mount("/static", StaticFiles(directory="static"), name="static")
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")

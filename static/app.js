@@ -1,6 +1,7 @@
 /* clinic-face-ai — jQuery frontend.
-   Upload -> POST /api/analyze (demo JSON for now) -> render Glow Score,
-   metrics, zones and treatment cards. Doctor toggles build the plan live. */
+   Upload -> POST /api/analyze (real gateway analysis, demo JSON without a
+   key) -> render Glow Score, metrics, zones and treatment cards. Doctor
+   toggles build the plan live; "ساخت عکس واقعی بعد" calls /api/simulate. */
 
 $(function () {
   const INTENSITIES = ["خفیف", "ملایم", "محسوس"];
@@ -28,7 +29,22 @@ $(function () {
   let analysis = null;
   let selectedZone = null;
   let previewLevel = "استاندارد"; // "ملایم" = each intensity one step gentler
-  const plan = {}; // treatmentId -> { name, intensity }
+  // Declared up here (not further down) so showPhoto() can run synchronously
+  // at startup — a let declared below its first use throws a TDZ error.
+  let zoom = 1, panX = 0, panY = 0;
+  let realAfter = false; // true once the image model returned a real after-photo
+  let glowTimer = null; // the Glow counter interval — cleared on re-render
+  let photoFile = null; // the uploaded File (the <input> is cleared on change
+  // so the same file can be picked again — analyze/simulate read it here)
+
+  // Escape model text before it goes into HTML: zone names, treatment names
+  // and do_not_touch lines come from the model, and interpolating them raw
+  // would let a stray "<" break the layout (or worse, inject markup).
+  function esc(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
 
   // Preview level toggle: ملایم shows the subtle end of the range first.
   $("#previewGentle").on("click", function () {
@@ -42,7 +58,10 @@ $(function () {
     $("#previewGentle").removeClass("active");
   });
 
-  function showPhoto(src) {
+  // `file` is the uploaded File (or null for the sample): analyze/simulate
+  // shrink and send this, not the <input> (which is cleared on change).
+  function showPhoto(src, file) {
+    photoFile = file || null;
     $("#photoPreview").attr("src", src).prop("hidden", false);
     $("#photoBox").addClass("has-photo");
     $("#photoPlaceholder").hide();
@@ -60,31 +79,40 @@ $(function () {
   $("#photoInput").on("change", function () {
     const file = this.files[0];
     if (!file) return;
+    // Clear the input so picking the SAME file again still fires change.
+    $(this).val("");
     const reader = new FileReader();
-    reader.onload = (e) => showPhoto(e.target.result);
+    reader.onload = (e) => showPhoto(e.target.result, file);
     reader.readAsDataURL(file);
   });
 
-  // Sample photo: a soft placeholder portrait drawn on canvas, so the
-  // demo works with no upload. Real photos come from the file input.
+  // Sample photo: a generated fictional portrait (static/sample.jpg) in the
+  // look of the beautiful woman from the SkinSync-style mockup — long wavy
+  // dark hair, glamorous natural makeup — so the demo looks like a real
+  // patient photo instead of a drawn figure. It is NOT SkinSync's own
+  // screenshot (that photo is theirs and cannot ship); this is a new
+  // fictional person with the same vibe. Loaded as a data URL so the
+  // existing analyze/simulate flow (which expects data URLs) works unchanged.
+  function loadSamplePhoto() {
+    fetch("/static/sample.jpg").then((r) => {
+      if (!r.ok) throw new Error("sample not found");
+      return r.blob();
+    }).then((b) => {
+      const reader = new FileReader();
+      reader.onload = (e) => showPhoto(e.target.result);
+      reader.readAsDataURL(b);
+    }).catch(() => {
+      // No sample (or no server): leave the empty placeholder and let the
+      // doctor pick a photo — never a broken-image icon or a dead page.
+      $("#uploadHint").text("یک عکس انتخاب کنید.");
+    });
+  }
   $("#sampleBtn").on("click", function () {
-    const c = document.createElement("canvas");
-    c.width = 600; c.height = 600;
-    const x = c.getContext("2d");
-    const g = x.createLinearGradient(0, 0, 600, 600);
-    g.addColorStop(0, "#f1ece4"); g.addColorStop(1, "#c9b8f0");
-    x.fillStyle = g; x.fillRect(0, 0, 600, 600);
-    x.fillStyle = "#f6c9a8";
-    x.beginPath(); x.arc(300, 300, 150, 0, Math.PI * 2); x.fill();
-    x.fillStyle = "#3a2a2a";
-    x.beginPath(); x.arc(300, 210, 150, Math.PI, 0); x.fill();
-    x.fillStyle = "#2b2135";
-    x.beginPath(); x.arc(250, 290, 12, 0, Math.PI * 2); x.fill();
-    x.beginPath(); x.arc(350, 290, 12, 0, Math.PI * 2); x.fill();
-    x.strokeStyle = "#c26a7a"; x.lineWidth = 8;
-    x.beginPath(); x.arc(300, 360, 45, 0.15 * Math.PI, 0.85 * Math.PI); x.stroke();
-    showPhoto(c.toDataURL("image/png"));
+    loadSamplePhoto();
   });
+  // Show the sample by default when the app opens: the first thing a
+  // customer sees is the woman's face, not an empty placeholder.
+  loadSamplePhoto();
 
   // Phone selfies are several MB — shrink to max 1024px before upload so
   // the analysis does not crawl on a slow connection. Falls back to the
@@ -112,7 +140,11 @@ $(function () {
   }
 
   $("#analyzeBtn").on("click", function () {
-    const file = $("#photoInput")[0].files[0];
+    const file = photoFile;
+    // Guard against a stale reply: if the doctor picks another photo while
+    // this analysis is in flight, the old result must NOT render onto the
+    // new photo (it used to — same scores, wrong face).
+    const srcAtStart = $("#photoPreview").attr("src");
     $("#scanLine").prop("hidden", false);
     $("#analyzeBtn").prop("disabled", true).text("در حال تحلیل…");
     $("#uploadHint").text("در حال ارسال عکس و تحلیل…");
@@ -123,6 +155,7 @@ $(function () {
         url: "/api/analyze", method: "POST", data: form,
         processData: false, contentType: false, timeout: 120000,
         success: (data) => {
+          if ($("#photoPreview").attr("src") !== srcAtStart) return;
           // A gateway failure comes back as {"error": ...} with no scores.
           // Show the real error instead of rendering it as analysis —
           // otherwise the score counter runs forever (no target to stop at).
@@ -153,9 +186,6 @@ $(function () {
       else send(new Blob(["demo"], { type: "text/plain" }), "demo.txt");
     }
   });
-
-  let zoom = 1, panX = 0, panY = 0;
-  let realAfter = false; // true once the image model returned a real after-photo
 
   function dataUrlToBlob(dataUrl) {
     const parts = dataUrl.split(",");
@@ -223,6 +253,8 @@ $(function () {
         url: "/api/simulate", method: "POST", data: form,
         processData: false, contentType: false, timeout: 180000,
         success: (data) => {
+          // Same stale guard as analyze: a changed photo drops the reply.
+          if ($("#photoPreview").attr("src") !== src) return;
           if (data.error) {
             $("#simulateStatus").text(data.message || data.error);
             return;
@@ -242,7 +274,7 @@ $(function () {
         complete: () => btn.prop("disabled", false).text("ساخت عکس واقعی «بعد»"),
       });
     };
-    const file = $("#photoInput")[0].files[0];
+    const file = photoFile;
     if (file) shrinkPhoto(file).then((blob) => sendSimulate(blob, "photo.jpg"));
     else sendSimulate(dataUrlToBlob(src), "photo.png");
   });
@@ -289,6 +321,8 @@ $(function () {
   });
   $(document).on("mousemove touchmove", function (e) {
     if (!dragging) return;
+    // Stop the page itself from scrolling while the doctor pans the photo.
+    if (e.type === "touchmove") e.preventDefault();
     const p = e.originalEvent.touches ? e.originalEvent.touches[0] : e;
     panX = p.clientX - startX; panY = p.clientY - startY;
     applyZoom();
@@ -315,7 +349,10 @@ $(function () {
     $("#uploadHint").text("تحلیل انجام شد — نتیجه را ببینید.");
     const src = $("#photoPreview").attr("src");
     if (src) { $("#afterImg, #beforeImg").attr("src", src); $("#afterImg").css("filter", ""); }
-    $("#simulateStatus").text("تا وقتی عکس واقعی ساخته نشده، پیش‌نمایش با فیلتر نمایشی است. هر عکس واقعی با مدل پرو حدود ۰٫۱۳ تا ۰٫۲۵ دلار هزینه دارد.");
+    $("#simulateStatus").text(
+      "تا وقتی عکس واقعی ساخته نشده، پیش‌نمایش با فیلتر نمایشی است. " +
+      (data.image_cost_note || "هر عکس واقعی با مدل پرو حدود ۰٫۱۳ تا ۰٫۲۵ دلار هزینه دارد.")
+    );
     setCompare(50);
     markCompareBtn("#compareSplitBtn");
     applyZoom();
@@ -340,13 +377,16 @@ $(function () {
     }
 
     // Glow Score ring, animated count. Clamp 0-100 so a bad value can
-    // never send the counter running forever.
+    // never send the counter running forever. Clear the previous timer
+    // first — re-analyzing used to leave two counters fighting over the
+    // same ring, so the number flickered between two targets.
     let n = 0;
     const target = Math.max(0, Math.min(100, Number(data.glow_score) || 0));
     const ring = $("#glowRing");
-    const timer = setInterval(() => {
+    if (glowTimer) clearInterval(glowTimer);
+    glowTimer = setInterval(() => {
       n += 2;
-      if (n >= target) { n = target; clearInterval(timer); }
+      if (n >= target) { n = target; clearInterval(glowTimer); glowTimer = null; }
       $("#glowScore").text(n);
       ring.css("--p", n);
     }, 24);
@@ -355,7 +395,7 @@ $(function () {
     (data.metrics || []).forEach((m) => {
       const v = (m.value == null ? 0 : m.value);
       $("#metrics").append(
-        `<div class="metric"><span>${m.label || ""}</span>` +
+        `<div class="metric"><span>${esc(m.label)}</span>` +
         `<span class="bar"><i style="width:${v}%"></i></span>` +
         `<b>${v}٪</b></div>`
       );
@@ -363,7 +403,7 @@ $(function () {
 
     $("#zoneChips").empty(); $("#zoneMarkers").empty();
     (data.zones || []).forEach((z) => {
-      $("#zoneChips").append(`<button class="chip" data-id="${z.id}" type="button">${z.name || ""}</button>`);
+      $("#zoneChips").append(`<button class="chip" data-id="${z.id}" type="button">${esc(z.name)}</button>`);
       const [left, top] = ZONE_POS[z.id] || [50, 50];
       $("#zoneMarkers").append(
         `<span class="zone-dot" data-id="${z.id}" style="left:${left}%; top:${top}%">${z.id}</span>`
@@ -376,7 +416,7 @@ $(function () {
     // What NOT to touch — the doctor's restraint, shown under the plan.
     if (data.do_not_touch && data.do_not_touch.length) {
       $("#doNotTouchList").empty();
-      data.do_not_touch.forEach((item) => $("#doNotTouchList").append(`<li>${item || ""}</li>`));
+      data.do_not_touch.forEach((item) => $("#doNotTouchList").append(`<li>${esc(item)}</li>`));
       $("#doNotTouch").prop("hidden", false);
     } else {
       $("#doNotTouch").prop("hidden", true);
@@ -429,11 +469,11 @@ $(function () {
       ).join("");
       const badge = r.priority != null ? `<span class="priority-badge">اولویت ${r.priority}</span>` : "";
       const sub = r.zoneId != null
-        ? `<div class="treatment-zone">ناحیه: ${r.zoneName}${r.zoneValue != null ? " — " + r.zoneValue + "٪" : ""}</div>`
+        ? `<div class="treatment-zone">ناحیه: ${esc(r.zoneName)}${r.zoneValue != null ? " — " + r.zoneValue + "٪" : ""}</div>`
         : `<div class="treatment-zone">ناحیه: کل صورت</div>`;
       $("#treatments").append(
         `<div class="treatment" data-id="${r.id}" data-zone="${r.zoneId == null ? "" : r.zoneId}" data-priority="${r.priority == null ? "" : r.priority}">
-          <div class="treatment-head"><h3>${r.name}</h3>${badge}</div>
+          <div class="treatment-head"><h3>${esc(r.name)}</h3>${badge}</div>
           ${sub}
           <div class="intensity">${buttons}</div>
           <label class="doctor-toggle"><input type="checkbox" class="doctor-check"${r.checked ? " checked" : ""}> انتخاب پزشک</label>
@@ -462,7 +502,9 @@ $(function () {
     selectedZone = id;
     $(".chip, .zone-dot").removeClass("active");
     $(`.chip[data-id="${id}"], .zone-dot[data-id="${id}"]`).addClass("active");
-    const z = ((analysis && analysis.zones) || []).find((item) => item.id === id);
+    // Compare numerically: the backend coerces ids to int, but a stale or
+    // demo payload may still carry "3" as a string — "3" === 3 is false.
+    const z = ((analysis && analysis.zones) || []).find((item) => Number(item.id) === Number(id));
     if (!z) { $("#zoneNote").text(""); return; }
     const head = (z.name || "") + (z.value != null ? ": " + z.value + "٪" : "");
     $("#zoneNote").text(z.note ? (head ? head + " — " + z.note : z.note) : head);
@@ -492,7 +534,7 @@ $(function () {
       const name = $(this).find("h3").text();
       const intensity = $(this).find(".intensity button.active").text();
       const priority = $(this).data("priority");
-      $("#planList").append(`<li>${name} — شدت ${intensity}${priority ? " — اولویت " + priority : ""}</li>`);
+      $("#planList").append(`<li>${esc(name)} — شدت ${esc(intensity)}${priority ? " — اولویت " + priority : ""}</li>`);
     });
     $("#planSummary").text(
       count === 0 ? "هنوز درمانی انتخاب نشده است." : `${count} درمان انتخاب شده است.`
