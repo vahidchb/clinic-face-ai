@@ -243,6 +243,51 @@ def _clean_amount(value):
     return f"{num}{unit}" if unit else num
 
 
+# v5 (2026-12-03, round 3 winner): concrete visual targets for the zones
+# that stayed subtle even at محسوس. The generic "must be unmistakable"
+# line (v4) did not move the model; a checkable target does. Each target
+# applies ONLY when that zone is requested at محسوس — a خفیف/ملایم request
+# must stay subtle, so the emphasis never overrides the doctor's level.
+# The lip target uses the doctor's recorded amount when given.
+EMPHASIS_TARGETS = {
+    "cheek-filler": (
+        "make the cheek change concrete — cheeks visibly rounder and higher, "
+        "the mid-face looks lifted"
+    ),
+    "jawline-filler": (
+        "Make the jawline a clean, visible edge from ear to chin"
+    ),
+    "lip-filler": "The lip change{amount} must be clearly visible too",
+}
+
+
+def _emphasis_line(treatments, preview="استاندارد"):
+    """v5 emphasis: one concrete target per requested محسوس zone.
+
+    Targets are emitted in a fixed order (cheek, jawline, lip) so the
+    rendered line is deterministic and matches the v5 test wording.
+    """
+    found = {}
+    for t in treatments:
+        template = EMPHASIS_TARGETS.get(t.get("id", ""))
+        if not template or t.get("id") in found:
+            continue
+        intensity = t.get("intensity", "ملایم")
+        if preview == "ملایم":
+            intensity = PREVIEW_DOWNGRADE.get(intensity, intensity)
+        if intensity != "محسوس":
+            continue
+        if t.get("id") == "lip-filler":
+            amount = _clean_amount(t.get("amount", ""))
+            found[t["id"]] = template.format(amount=f" ({amount})" if amount else "")
+        else:
+            found[t["id"]] = template
+    ordered = [found[k] for k in ("cheek-filler", "jawline-filler", "lip-filler") if k in found]
+    if not ordered:
+        return ""
+    return "IMPORTANT: " + ". ".join(ordered) + "."
+
+
 def build_simulate_prompt(treatments, preview="استاندارد"):
     """v2 text for gateway_simulate. treatments: [{"id","intensity","amount"?}].
 
@@ -275,9 +320,14 @@ def build_simulate_prompt(treatments, preview="استاندارد"):
             groups.append(f"{SIMULATE_LEVELS.get(level, level)}: " + "; ".join(unique))
     if not groups:
         raise ValueError("no treatment selected")
-    return (
+    emphasis = _emphasis_line(treatments, preview)
+    prompt = (
         "Edit this photo to show the face after these aesthetic treatments "
         "have taken full effect, " + ". ".join(groups) + ". "
+    )
+    if emphasis:
+        prompt += emphasis + " "
+    return prompt + (
         "Change only the listed areas. Keep everything else exactly the same: "
         "identity, eyes, nose, expression, pose, framing, hair color and style, "
         "eye color, skin tone, background, lighting, clothing. Photorealistic."
