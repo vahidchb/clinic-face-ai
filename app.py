@@ -25,7 +25,7 @@ import json
 import os
 
 from fastapi import FastAPI, File, Form, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(title="clinic-face-ai")
@@ -138,35 +138,197 @@ HYDRATION_NOTE = (
     "آبرسانی از روی عکس فقط تخمین ظاهری است؛ عدد دقیق را دستگاه کلینیک می‌دهد."
 )
 
-# Per-treatment edit instructions for the after-photo. Intensity words are
-# the same three levels the UI offers (mild / moderate / noticeable); the
-# base wording carries no "subtle" so a محسوس edit reads as a clear change.
-TREATMENT_EDITS = {
-    # Result-state wording (experiment 2026-11-28): describe the face AFTER
-    # the treatment has fully taken effect, explicitly and visibly — the old
-    # gentle wording ("smooth the lines") made Lite do almost nothing.
-    "forehead-botox": "the forehead is completely smooth with NO visible horizontal lines, and the eyebrows are visibly lifted and arched higher than before",
-    "frown-botox": "the vertical frown lines between the eyebrows are completely gone",
-    "eyes-botox": "the eyebrows are visibly lifted and arched higher, and the fine lines at the outer corners of the eyes are completely gone",
-    "undereye-filler": "the under-eye hollows are clearly filled and the dark circles are gone, only under the eyes",
-    "nasolabial-filler": "the nasolabial folds (smile lines) are clearly filled and softened",
-    "marionette-filler": "the marionette lines at the mouth corners are clearly filled and softened",
-    "lip-filler": "the lips are clearly fuller and more defined, like a 0.5 to 1cc filler result, keeping their natural shape",
-    "cheek-filler": "the cheeks are visibly lifted and fuller, with a clear youthful contour",
-    "jawline-filler": "the jawline is sharply defined and contoured, clearly stronger than before",
-    "chin-filler": "the chin shape is clearly improved with better projection, any dimpling smoothed",
-    "skin-treatment": "skin texture is clearly improved only in the treated skin — smoother, more even texture, without changing skin color, brightness or tone",
+# Simulate prompt v2 (ported 2026-12-03 from the eval loop): pure, precise
+# English. Each intensity level is stated ONCE and the edits are grouped
+# under it — v1 repeated the intensity phrase once per treatment (6x in our
+# test case). The brow-lift clause appears once (v1 had it in two edits).
+# The lip edit no longer hardcodes "0.5 to 1cc" — the AMOUNT now comes from
+# the doctor's per-zone input (TREATMENT_UNITS), never from the AI.
+SIMULATE_LEVELS = {
+    "خفیف": "SUBTLE — just perceptible, like a small 0.5cc touch",
+    "ملایم": "MODERATE — clearly visible, like a standard 1cc treatment",
+    "محسوس": "DRAMATIC — obvious from a distance, like a full treatment result",
+    "متعادل": "MODERATE — clearly visible, like a standard 1cc treatment",
 }
-INTENSITY_WORDS = {
-    # Calibrated 2026-11-28 (Vahid's 0.5cc rule): خفیف = just perceptible in
-    # that feature, like a small 0.5cc adjustment; ملایم = clearly visible;
-    # محسوس = obvious from a distance.
-    "خفیف": "slightly but perceptibly, like a small 0.5cc adjustment",
-    "ملایم": "clearly visibly",
-    "محسوس": "dramatically and obviously, clearly visible from a distance",
-    # Old label kept as a silent alias so a stale page can still send it.
-    "متعادل": "clearly visibly",
+SIMULATE_EDITS = {
+    "forehead-botox": "forehead smooth with no horizontal lines; eyebrows lifted and arched",
+    "frown-botox": "no vertical frown lines between the eyebrows",
+    "eyes-botox": "no fine lines at the outer eye corners; eyebrows lifted and arched",
+    "undereye-filler": "under-eye hollows filled, dark circles gone",
+    "nasolabial-filler": "nasolabial folds filled and softened",
+    "marionette-filler": "marionette lines filled and softened",
+    "lip-filler": "lips fuller and more defined, natural shape kept",
+    "cheek-filler": "cheeks lifted and fuller, youthful contour",
+    "jawline-filler": "jawline sharply defined and stronger",
+    "chin-filler": "chin better projected, dimpling smoothed",
+    "skin-treatment": "skin smoother and more even, same color and tone",
 }
+# The unit the DOCTOR records per treatment (the UI shows it next to the
+# amount input). The AI never suggests the amount — it only renders the
+# amount the doctor entered. Botox is units, fillers are cc, skin has none.
+TREATMENT_UNITS = {
+    "forehead-botox": "units", "frown-botox": "units", "eyes-botox": "units",
+    "undereye-filler": "cc", "nasolabial-filler": "cc", "marionette-filler": "cc",
+    "lip-filler": "cc", "cheek-filler": "cc", "jawline-filler": "cc",
+    "chin-filler": "cc", "skin-treatment": "",
+}
+# Few-shot reference examples (v3). Files live in examples/ on the server —
+# gitignored, never committed: they are other clinics' patient photos,
+# in-prompt reference only. When the folder is absent the prompt runs
+# text-only (v2). The lip has two pairs: real 0.5cc for خفیف/ملایم, silver
+# (our own Pro render) for محسوس.
+EXAMPLES_DIR = os.path.join(BASE_DIR, "examples")
+EXAMPLE_PREAMBLE = (
+    "REFERENCE EXAMPLES — real before/after photos from other patients, "
+    "NOT the patient in the target photo below. Study how much the treated "
+    "area changes at each level, then apply the same kind of change to the "
+    "target photo. Copy ONLY the change in the treated area — never copy "
+    "the example person's face, framing, lighting, makeup, or headscarf. "
+    "The example photos may differ in framing or lighting; ignore that."
+)
+EXAMPLES_MANIFEST = {
+    "forehead-botox": ("forehead-botox_real_before.jpg",
+                       "forehead-botox_real_after.jpg", "محسوس", "real",
+                       "forehead Botox: horizontal lines smoothed away"),
+    "frown-botox": ("frown-botox_real_before.jpg",
+                    "frown-botox_real_after.jpg", "محسوس", "real",
+                    "frown-line Botox: deep vertical 11-lines between the brows erased"),
+    "eyes-botox": ("eyes-botox_real_before.jpg",
+                   "eyes-botox_real_after.jpg", "ملایم", "real",
+                   "crow's-feet Botox: lines at the outer eye corner smoothed, brow slightly lifted"),
+    "undereye-filler": ("undereye-filler_real_before.jpg",
+                        "undereye-filler_real_after.jpg", "ملایم", "real",
+                        "under-eye filler (1cc): hollows and bags smoothed"),
+    "nasolabial-filler": ("nasolabial-filler_real_before.jpg",
+                          "nasolabial-filler_real_after.jpg", "ملایم", "real",
+                          "nasolabial filler: deep smile lines softened"),
+    "marionette-filler": ("marionette-filler_real_before.jpg",
+                          "marionette-filler_real_after.jpg", "ملایم", "real",
+                          "marionette filler: crease from the mouth corner softened"),
+    "cheek-filler": ("cheek-filler_real_before.jpg",
+                     "cheek-filler_real_after.jpg", "ملایم", "real",
+                     "cheek filler 1.0 mL Voluma: cheeks fuller and lifted, nasolabial folds softened"),
+    "jawline-filler": ("jawline-filler_real_before.jpg",
+                       "jawline-filler_real_after.jpg", "ملایم", "real",
+                       "jawline filler: jaw angle more defined, jawline more continuous"),
+    "chin-filler": ("chin-filler_real_before.jpg",
+                    "chin-filler_real_after.jpg", "ملایم", "real",
+                    "chin filler: chin more projected in profile"),
+    "skin-treatment": ("skin-treatment_real_before.jpg",
+                       "skin-treatment_real_after.jpg", "ملایم", "real",
+                       "skin booster (Profhilo 2cc): fine crepey lines reduced, skin smoother"),
+}
+_LIP_REAL = ("lip_real05_before.jpg", "lip_real05_after.jpg", "خفیف", "real",
+             "lip filler 0.5cc: lips fuller but still natural")
+_LIP_SILVER = ("lip_before.jpg", "lip_after.jpg", "محسوس", "silver",
+               "lip filler: lips clearly fuller")
+_LEVEL_ORDER = {"خفیف": 0, "ملایم": 1, "محسوس": 2}
+_LEVEL_EN = {"خفیف": "SUBTLE", "ملایم": "MODERATE", "محسوس": "DRAMATIC"}
+
+
+def _clean_amount(value):
+    """Sanitize the doctor's recorded amount: a short number + unit
+    ("2cc", "20 units"). Anything else is dropped — never fails the call.
+    Persian/Arabic digits are normalized to Latin first."""
+    import re
+
+    if not isinstance(value, str):
+        return ""
+    value = value.strip()[:16].translate(
+        str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+    m = re.match(r"^(\d+(?:\.\d+)?)\s*(cc|ml|units?|یونیت|واحد)?$", value)
+    if not m:
+        return ""
+    num, unit = m.group(1), m.group(2) or ""
+    return f"{num}{unit}" if unit else num
+
+
+def build_simulate_prompt(treatments, preview="استاندارد"):
+    """v2 text for gateway_simulate. treatments: [{"id","intensity","amount"?}].
+
+    "amount" is the doctor's recorded value, rendered on the treatment's
+    clause ("lips fuller ... (2cc)"). The AI never decides the amount.
+    `preview` "ملایم" downgrades each intensity one step.
+    """
+    by_level = {}
+    for t in treatments:
+        base = SIMULATE_EDITS.get(t.get("id", ""))
+        if not base:
+            continue
+        intensity = t.get("intensity", "ملایم")
+        if preview == "ملایم":
+            intensity = PREVIEW_DOWNGRADE.get(intensity, intensity)
+        clauses = [c.strip() for c in base.split(";") if c.strip()]
+        amount = _clean_amount(t.get("amount", ""))
+        if amount and clauses:
+            clauses[-1] = f"{clauses[-1]} ({amount})"
+        by_level.setdefault(intensity, []).extend(clauses)
+    groups = []
+    seen = set()
+    for level, clauses in by_level.items():
+        unique = []
+        for c in clauses:
+            if c not in seen:
+                seen.add(c)
+                unique.append(c)
+        if unique:
+            groups.append(f"{SIMULATE_LEVELS.get(level, level)}: " + "; ".join(unique))
+    if not groups:
+        raise ValueError("no treatment selected")
+    return (
+        "Edit this photo to show the face after these aesthetic treatments "
+        "have taken full effect, " + ". ".join(groups) + ". "
+        "Change only the listed areas. Keep everything else exactly the same: "
+        "identity, eyes, nose, expression, pose, framing, hair color and style, "
+        "eye color, skin tone, background, lighting, clothing. Photorealistic."
+    )
+
+
+def _pick_example(treatment, intensity):
+    if treatment == "lip-filler":
+        return _LIP_REAL if _LEVEL_ORDER.get(intensity, 1) <= 1 else _LIP_SILVER
+    return EXAMPLES_MANIFEST.get(treatment)
+
+
+def _example_parts(treatments):
+    """[(caption, before_path, after_path)] for up to 2 requested treatments.
+
+    [] when the examples folder (or a pair's files) is absent — the prompt
+    then runs text-only. The example photos are reference material for this
+    server only; they are never committed to the repo.
+    """
+    if not os.path.isdir(EXAMPLES_DIR):
+        return []
+    parts = []
+    for t in treatments:
+        if len(parts) >= 2:
+            break
+        ex = _pick_example(t.get("id", ""), t.get("intensity", "ملایم"))
+        if ex is None:
+            continue
+        before, after, ex_level, kind, detail = ex
+        before_p = os.path.join(EXAMPLES_DIR, before)
+        after_p = os.path.join(EXAMPLES_DIR, after)
+        if not (os.path.isfile(before_p) and os.path.isfile(after_p)):
+            continue
+        lvl = t.get("intensity", "ملایم")
+        if ex_level == lvl:
+            note = "Match this amount of change."
+        elif _LEVEL_ORDER.get(lvl, 1) > _LEVEL_ORDER.get(ex_level, 1):
+            note = (f"This example shows {_LEVEL_EN[ex_level]}; the requested "
+                    f"level is {_LEVEL_EN[lvl]}, so make the change STRONGER "
+                    "than this example.")
+        else:
+            note = (f"This example shows {_LEVEL_EN[ex_level]}; the requested "
+                    f"level is {_LEVEL_EN[lvl]}, so make the change GENTLER "
+                    "than this example.")
+        parts.append((
+            f"EXAMPLE {len(parts) + 1} — {detail}, "
+            f"{_LEVEL_EN[ex_level]} level ({kind} example): "
+            f"left image = before, right image = after. {note}",
+            before_p, after_p,
+        ))
+    return parts
 DISCLAIMER = (
     "پیش‌نمایش تصویری است، نه تضمین نتیجه؛ تصمیم نهایی با پزشک است."
 )
@@ -438,42 +600,42 @@ PREVIEW_DOWNGRADE = {"محسوس": "ملایم", "ملایم": "خفیف", "خف
 async def gateway_simulate(image_bytes: bytes, treatments: list, preview: str = "استاندارد"):
     """Build the real after-photo with the image model. Raises on failure.
 
-    `treatments` is a list of {"id": ..., "intensity": "خفیف"|"ملایم"|"محسوس"}.
+    `treatments` is a list of {"id": ..., "intensity": "خفیف"|"ملایم"|"محسوس",
+    "amount": "2cc"|"20 units" (optional)} — "amount" is the DOCTOR's
+    recorded value; the AI never decides it.
     `preview` "ملایم" downgrades each intensity one step (see PREVIEW_DOWNGRADE).
     On Hormouz the image model is a chat model: the edited photo comes back
     as a data URI on message.images, so the raw response dict is read
     (the OpenAI SDK does not expose the non-standard `images` field).
 
-    Color discipline: the prompt below forbids ANY change outside the treated
-    zones — no hair color/style, eye color, skin tone, background, lighting
-    or clothing change. The old wording asked for a "brighter" overall skin
-    refresh and the model shifted the whole photo's color (even hair color).
+    The prompt is the v2 English text (build_simulate_prompt); when the
+    server has an examples/ folder, up to 2 reference pairs are sent first
+    (few-shot, v3). Full re-render by design (2026-12-03): local compositing
+    was tested and dropped — real treatments have knock-on effects (a brow
+    lift changes the eye expression), so the photo is rebuilt whole, with
+    the prompt hammering which zones must change and which must stay
+    identical. Color discipline: the prompt forbids ANY change outside the
+    treated zones — no hair color/style, eye color, skin tone, background,
+    lighting or clothing change.
     """
-    edits = []
-    for t in treatments:
-        base = TREATMENT_EDITS.get(t.get("id", ""))
-        if not base:
-            continue
-        intensity = t.get("intensity", "ملایم")
-        if preview == "ملایم":
-            intensity = PREVIEW_DOWNGRADE.get(intensity, intensity)
-        edits.append(f"{INTENSITY_WORDS.get(intensity, 'visibly')} {base}")
-    if not edits:
-        raise ValueError("no treatment selected")
-    prompt = (
-        "Edit this photo to show the face AFTER these aesthetic treatments "
-        "have fully taken effect: " + "; ".join(edits) + ". "
-        "The treated areas must look clearly different from the original — "
-        "a person looking at the photo must be able to tell the treatments "
-        "were done. "
-        "Change ONLY the treated areas listed above — nothing else in the photo. "
-        "NEVER change the hair color or hairstyle, eye color, skin tone or skin "
-        "color, background, lighting, or clothing. Keep the person's face, eyes, "
-        "nose, lips, identity, features, expression, pose, and framing EXACTLY "
-        "the same. Photorealistic, no cartoon look."
-    )
+    prompt = build_simulate_prompt(treatments, preview)
+    parts = _example_parts(treatments)
+    content = []
+    if parts:
+        content.append({"type": "text", "text": EXAMPLE_PREAMBLE})
+        for caption, before_p, after_p in parts:
+            content.append({"type": "text", "text": caption})
+            for p in (before_p, after_p):
+                with open(p, "rb") as f:
+                    content.append({"type": "image_url",
+                                    "image_url": {"url": _data_url(f.read())}})
+    content.append({"type": "text", "text":
+                    ("NOW APPLY THE SAME KIND OF CHANGE TO THIS PHOTO:\n" + prompt
+                     if parts else prompt)})
+    content.append({"type": "image_url",
+                    "image_url": {"url": _data_url(image_bytes)}})
     client = _client()
-    resp = await asyncio.to_thread(_call_image, client, image_bytes, prompt)
+    resp = await asyncio.to_thread(_call_image_content, client, content)
     raw = resp.model_dump()
     images = raw["choices"][0]["message"].get("images") or []
     if not images:
@@ -487,19 +649,11 @@ async def gateway_simulate(image_bytes: bytes, treatments: list, preview: str = 
     }
 
 
-def _call_image(client, image_bytes: bytes, prompt: str):
+def _call_image_content(client, content):
     """Sync image call — runs in a thread, same reason as _call_vision."""
     return client.chat.completions.create(
         model=IMAGE_MODEL,
-        messages=[
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": prompt},
-                    {"type": "image_url", "image_url": {"url": _data_url(image_bytes)}},
-                ],
-            }
-        ],
+        messages=[{"role": "user", "content": content}],
     )
 
 
@@ -594,7 +748,9 @@ async def simulate(
 ):
     """Real after-photo via the image model (Hormouz chat route).
 
-    `treatments` is a JSON string: [{"id": "forehead-botox", "intensity": "ملایم"}].
+    `treatments` is a JSON string: [{"id": "forehead-botox", "intensity": "ملایم",
+    "amount": "2cc"}] — "amount" is the doctor's recorded value per zone
+    (cc for fillers, units for Botox), optional; the AI never decides it.
     `preview` "ملایم" shows the subtle end of the range (each intensity one
     step gentler); "استاندارد" uses the chosen intensities as-is.
     Without a gateway key the endpoint refuses — it never fakes the photo.
@@ -624,6 +780,50 @@ async def simulate(
     except Exception as exc:
         print(f"simulate gateway failed: {exc}", flush=True)
         return {"error": f"gateway failed: {exc}"}
+
+
+@app.post("/api/local-edit")
+async def local_edit_endpoint(
+    file: UploadFile = File(...),
+    zone: str = Form(default="lips"),
+    effect: str = Form(default="warp"),
+    intensity: int = Form(default=5),
+):
+    """Token-free local edit: MediaPipe landmarks + OpenCV. No gateway call.
+
+    zone: lips | forehead. effect: warp (lip volume) | smooth (skin).
+    intensity 1-10. Returns the edited JPEG; headers carry ms + pixels
+    changed. Additive only — the analyze/simulate flow is untouched, and
+    the import is lazy so a missing model can never break the app.
+    """
+    image_bytes = await file.read()
+    gate = _photo_gate_error(image_bytes)
+    if gate not in (None, "not_an_image"):
+        return {"error": gate}
+    if gate == "not_an_image":
+        return {"error": "لطفاً یک عکس واقعی (JPG یا PNG) انتخاب کنید."}
+    intensity = max(1, min(10, int(intensity)))
+    try:
+        import local_edit
+
+        jpeg, stats = await asyncio.to_thread(
+            local_edit.local_edit, image_bytes, zone, effect, intensity
+        )
+    except ValueError as exc:
+        return {"error": str(exc)}
+    except Exception as exc:
+        print(f"local-edit failed: {exc}", flush=True)
+        return {"error": f"local-edit failed: {exc}"}
+    return Response(
+        content=jpeg,
+        media_type="image/jpeg",
+        headers={
+            "X-Local-Edit-Ms": str(stats["ms"]),
+            "X-Pixels-Changed": str(stats["pixels_changed"]),
+            "X-Zone": zone,
+            "X-Effect": effect,
+        },
+    )
 
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")

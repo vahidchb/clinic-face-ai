@@ -13,19 +13,23 @@ $(function () {
   // Zone -> the treatment that belongs to it. The plan lists ALL 10 zones
   // (plus whole-face skin treatment), each with its own checkbox + intensity;
   // the model's suggestions only pre-check / pre-set the intensity.
+  // `unit` is the amount unit the DOCTOR records for the zone (cc for
+  // fillers, units for Botox); `unitFa` is its Persian label in the UI.
+  // The AI never suggests the amount — the doctor types it, and it rides
+  // on the treatment into /api/simulate. Skin treatment has no amount.
   const ZONE_TREATMENT = {
-    1: { id: "forehead-botox", name: "بوتاکس پیشانی" },
-    2: { id: "frown-botox", name: "بوتاکس خط اخم" },
-    3: { id: "eyes-botox", name: "بوتاکس دور چشم" },
-    4: { id: "undereye-filler", name: "فیلر زیر چشم" },
-    5: { id: "nasolabial-filler", name: "فیلر خط خنده" },
-    6: { id: "marionette-filler", name: "فیلر خط غم" },
-    7: { id: "lip-filler", name: "فیلر لب" },
-    8: { id: "cheek-filler", name: "فیلر گونه" },
-    9: { id: "jawline-filler", name: "فیلر خط فک" },
-    10: { id: "chin-filler", name: "فیلر چانه" },
+    1: { id: "forehead-botox", name: "بوتاکس پیشانی", unit: "units", unitFa: "یونیت" },
+    2: { id: "frown-botox", name: "بوتاکس خط اخم", unit: "units", unitFa: "یونیت" },
+    3: { id: "eyes-botox", name: "بوتاکس دور چشم", unit: "units", unitFa: "یونیت" },
+    4: { id: "undereye-filler", name: "فیلر زیر چشم", unit: "cc", unitFa: "سی‌سی" },
+    5: { id: "nasolabial-filler", name: "فیلر خط خنده", unit: "cc", unitFa: "سی‌سی" },
+    6: { id: "marionette-filler", name: "فیلر خط غم", unit: "cc", unitFa: "سی‌سی" },
+    7: { id: "lip-filler", name: "فیلر لب", unit: "cc", unitFa: "سی‌سی" },
+    8: { id: "cheek-filler", name: "فیلر گونه", unit: "cc", unitFa: "سی‌سی" },
+    9: { id: "jawline-filler", name: "فیلر خط فک", unit: "cc", unitFa: "سی‌سی" },
+    10: { id: "chin-filler", name: "فیلر چانه", unit: "cc", unitFa: "سی‌سی" },
   };
-  const SKIN_TREATMENT = { id: "skin-treatment", name: "درمان‌های جوانسازی پوست" };
+  const SKIN_TREATMENT = { id: "skin-treatment", name: "درمان‌های جوانسازی پوست", unit: "", unitFa: "" };
   let analysis = null;
   let selectedZone = null;
   let previewLevel = "استاندارد"; // "ملایم" = each intensity one step gentler
@@ -200,10 +204,19 @@ $(function () {
     const list = [];
     $(".treatment").each(function () {
       if (!$(this).find(".doctor-check").is(":checked")) return;
-      list.push({
+      const item = {
         id: $(this).data("id"),
         intensity: $(this).find(".intensity button.active").text(),
-      });
+      };
+      // The doctor's recorded amount (optional): Persian digits normalized,
+      // sent as "<number><unit>" ("2cc", "20units") for the prompt.
+      const raw = ($(this).find(".amount-input").val() || "").trim()
+        .replace(/[۰-۹]/g, (d) => "۰۱۲۳۴۵۶۷۸۹".indexOf(d))
+        .replace(/[٠-٩]/g, (d) => "٠١٢٣٤٥٦٧٨٩".indexOf(d));
+      const num = parseFloat(raw);
+      const unit = $(this).data("unit") || "";
+      if (!isNaN(num) && num > 0 && unit) item.amount = num + unit;
+      list.push(item);
     });
     return list;
   }
@@ -438,7 +451,7 @@ $(function () {
       const s = suggested[def.id];
       rows.push({
         zoneId: z.id, zoneName: z.name || "", zoneValue: z.value,
-        id: def.id, name: def.name,
+        id: def.id, name: def.name, unit: def.unit, unitFa: def.unitFa,
         priority: s ? (s.priority || null) : null,
         intensity: (s && INTENSITIES.includes(s.intensity)) ? s.intensity : "محسوس",
         checked: !!s,
@@ -449,6 +462,7 @@ $(function () {
     rows.push({
       zoneId: null, zoneName: "کل صورت", zoneValue: null,
       id: SKIN_TREATMENT.id, name: SKIN_TREATMENT.name,
+      unit: SKIN_TREATMENT.unit, unitFa: SKIN_TREATMENT.unitFa,
       priority: skin ? (skin.priority || null) : null,
       intensity: (skin && INTENSITIES.includes(skin.intensity)) ? skin.intensity : "محسوس",
       checked: !!skin,
@@ -471,11 +485,17 @@ $(function () {
       const sub = r.zoneId != null
         ? `<div class="treatment-zone">ناحیه: ${esc(r.zoneName)}${r.zoneValue != null ? " — " + r.zoneValue + "٪" : ""}</div>`
         : `<div class="treatment-zone">ناحیه: کل صورت</div>`;
+      // The doctor's amount for this zone (optional): a number + the unit
+      // (cc for fillers, یونیت for Botox). Empty = intensity only.
+      const amount = r.unit
+        ? `<div class="amount"><label>مقدار پزشک: <input type="text" class="amount-input" inputmode="decimal" placeholder="مثلاً 2" autocomplete="off"> <span class="amount-unit">${esc(r.unitFa)}</span></label></div>`
+        : "";
       $("#treatments").append(
-        `<div class="treatment" data-id="${r.id}" data-zone="${r.zoneId == null ? "" : r.zoneId}" data-priority="${r.priority == null ? "" : r.priority}">
+        `<div class="treatment" data-id="${r.id}" data-zone="${r.zoneId == null ? "" : r.zoneId}" data-priority="${r.priority == null ? "" : r.priority}" data-unit="${r.unit || ""}">
           <div class="treatment-head"><h3>${esc(r.name)}</h3>${badge}</div>
           ${sub}
           <div class="intensity">${buttons}</div>
+          ${amount}
           <label class="doctor-toggle"><input type="checkbox" class="doctor-check"${r.checked ? " checked" : ""}> انتخاب پزشک</label>
         </div>`
       );

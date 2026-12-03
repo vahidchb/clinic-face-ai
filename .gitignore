@@ -7,3 +7,8 @@ venv/
 test_photos/
 test_output/
 demo_shots/
+# MediaPipe model file (binary, ~4MB) — download, do not commit/push.
+models/
+# Few-shot reference examples (other clinics' patient photos) — reference
+# material for the server only, never committed to the public repo.
+examples/

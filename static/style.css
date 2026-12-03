@@ -156,6 +156,16 @@ h2 { margin: 0 0 6px; font-size: 20px; }
   padding: 7px 13px; font-family: inherit; cursor: pointer;
 }
 .intensity button.active { background: var(--lavender); color: #211d2e; border-color: var(--lavender); box-shadow: 0 0 14px rgba(183, 166, 242, .4); }
+/* The doctor's recorded amount for the zone (cc for fillers, یونیت for
+   Botox). Optional — empty means intensity only. */
+.amount { margin-top: 10px; color: var(--muted); font-size: 13px; }
+.amount label { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.amount-input {
+  width: 76px; padding: 7px 8px; border-radius: 10px; text-align: center;
+  border: 1px solid var(--line); background: var(--sand); color: var(--ink);
+  font-family: inherit; font-size: 14px;
+}
+.amount-input:focus { outline: none; border-color: var(--lavender); box-shadow: 0 0 0 3px rgba(183, 166, 242, .25); }
 .doctor-toggle { margin-top: 12px; display: flex; gap: 8px; align-items: center; color: var(--muted); }
 .doctor-toggle input { accent-color: var(--lavender); width: 18px; height: 18px; }
 .compare {
