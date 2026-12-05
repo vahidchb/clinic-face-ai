@@ -89,6 +89,14 @@ h2 { margin: 0 0 6px; font-size: 20px; }
   pointer-events: auto; cursor: pointer;
 }
 .zone-dot.active { background: var(--lavender); border-color: var(--lavender); color: #211d2e; box-shadow: 0 0 16px rgba(183, 166, 242, .65); }
+/* Doctor-added points (11, 12, ...): dashed rose dots, distinct from the
+   lavender analysis dots, so the doctor sees at a glance which points are
+   his own. */
+.zone-dot.custom-dot { background: var(--rose); border: 2px dashed var(--rose-text); color: var(--rose-text); }
+.zone-dot.custom-dot.active { background: var(--rose-text); border-color: var(--rose-text); color: #3a2530; box-shadow: 0 0 16px rgba(243, 198, 206, .5); }
+/* While add-mode is armed, the photo shows a crosshair so the doctor knows
+   a click will place a new point. */
+.photo-box.adding { cursor: crosshair; outline: 2px dashed var(--lavender); outline-offset: -2px; }
 .upload-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
 .btn {
   border: 0; border-radius: 999px; padding: 11px 20px; font-family: inherit;
@@ -166,6 +174,17 @@ h2 { margin: 0 0 6px; font-size: 20px; }
   font-family: inherit; font-size: 14px;
 }
 .amount-input:focus { outline: none; border-color: var(--lavender); box-shadow: 0 0 0 3px rgba(183, 166, 242, .25); }
+/* Doctor-added points live under the 10 analysis rows. */
+.custom-zones { margin-top: 16px; border-top: 1px dashed var(--line); padding-top: 14px; }
+.custom-zones h3 { margin: 0 0 8px; font-size: 15px; }
+#addPointBtn.active { background: var(--lavender); color: #211d2e; }
+.custom-treatment select {
+  width: 100%; padding: 9px 10px; border-radius: 12px; margin-top: 10px;
+  border: 1px solid var(--line); background: var(--sand); color: var(--ink);
+  font-family: inherit; font-size: 14px;
+}
+.custom-treatment select:focus { outline: none; border-color: var(--lavender); box-shadow: 0 0 0 3px rgba(183, 166, 242, .25); }
+.custom-delete { padding: 6px 12px; font-size: 13px; }
 .doctor-toggle { margin-top: 12px; display: flex; gap: 8px; align-items: center; color: var(--muted); }
 .doctor-toggle input { accent-color: var(--lavender); width: 18px; height: 18px; }
 .compare {
@@ -205,8 +224,7 @@ h2 { margin: 0 0 6px; font-size: 20px; }
   font-size: 18px; box-shadow: 0 0 0 4px rgba(183, 166, 242, .25), 0 4px 18px rgba(0, 0, 0, .45);
 }
 /* Segmented pill group (SkinSync Front/Left/Right style): a dark track,
-   the selected button becomes a lavender pill. Used for the compare toggles
-   and the preview-level switch. */
+   the selected button becomes a lavender pill. Used for the compare toggles. */
 .compare-toggles {
   display: flex; gap: 4px; margin-top: 14px;
   background: var(--sand); border-radius: 999px; padding: 4px;
@@ -222,15 +240,8 @@ h2 { margin: 0 0 6px; font-size: 20px; }
 .zoom-controls input[type="range"] { flex: 1; min-width: 120px; accent-color: var(--lavender); }
 .compare.zoomed { cursor: grab; }
 .compare.zoomed:active { cursor: grabbing; }
-.preview-level { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 14px; }
-.seg-group {
-  display: inline-flex; gap: 4px; background: var(--sand);
-  border-radius: 999px; padding: 4px;
-}
-.seg-group .btn { background: transparent; box-shadow: none; color: var(--muted); }
-.seg-group .btn.active { background: var(--lavender); color: #211d2e; }
-/* The selected pill in any segmented group carries a soft lavender glow. */
-.compare-toggles .btn.active, .seg-group .btn.active { box-shadow: 0 4px 16px rgba(183, 166, 242, .4); }
+/* The selected pill in the compare toggles carries a soft lavender glow. */
+.compare-toggles .btn.active { box-shadow: 0 4px 16px rgba(183, 166, 242, .4); }
 /* Disclaimer is a soft dark-rose card now, not plain text. */
 .disclaimer {
   background: var(--rose); color: var(--rose-text);
@@ -243,7 +254,12 @@ h2 { margin: 0 0 6px; font-size: 20px; }
    Before analysis there is no .split class, so the photo stays full width. */
 .page.split { max-width: 1180px; display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); column-gap: 20px; row-gap: 16px; align-items: start; }
 .page.split .hero { grid-column: 1 / -1; }
-.page.split .upload-card { grid-column: 1; grid-row: 2 / span 4; margin-bottom: 0; }
+/* The doctor asked (2026-12-05) for the photo to stick while scrolling:
+   the upload card is sticky inside its grid area (rows 2-5), so it travels
+   down with the left column and stops right above the full-width compare —
+   it can never cover the after-photo. This reverses the v2.1 no-sticky rule,
+   on his latest word. */
+.page.split .upload-card { grid-column: 1; grid-row: 2 / span 4; margin-bottom: 0; position: sticky; top: 16px; }
 .page.split .photo-box { min-height: 380px; }
 .page.split .photo-box.has-photo { min-height: 0; }
 .page.split .result-card { grid-column: 2; grid-row: 2; }
@@ -256,6 +272,8 @@ h2 { margin: 0 0 6px; font-size: 20px; }
 @media (max-width: 860px) {
   .page.split { display: block; max-width: 720px; }
   .page.split .card { margin-bottom: 16px; }
+  /* No sticky on mobile: the photo stacks first and must scroll away. */
+  .page.split .upload-card { position: static; }
   .page.split .photo-box { min-height: 280px; }
   .page.split .photo-box.has-photo { min-height: 0; }
 }

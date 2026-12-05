@@ -60,8 +60,15 @@
 
   <section class="card treatments-card" id="treatmentsCard" hidden>
     <h2>پیشنهادهای درمان</h2>
-    <p class="muted">هر ۱۰ ناحیه با انتخاب و شدت جداگانه — شدت فقط بصری است: خفیف / ملایم / محسوس. مقدار دقیق را پزشک تعیین می‌کند و برای هر ناحیه مقدارش را هم وارد می‌کند (فیلر با سی‌سی، بوتاکس با یونیت). روی عدد هر ناحیه روی عکس بزنید تا ردیف آن همین‌جا انتخاب شود.</p>
+    <p class="muted">هر ۱۰ ناحیه با انتخاب و شدت جداگانه — شدت فقط بصری است: خفیف / ملایم / محسوس. مقدار دقیق را پزشک تعیین می‌کند و برای هر ناحیه مقدارش را هم وارد می‌کند (فیلر با سی‌سی، بوتاکس با یونیت). روی عدد هر ناحیه روی عکس بزنید تا ردیف آن همین‌جا انتخاب شود. پزشک می‌تواند نقطه‌ی جدید هم روی عکس اضافه کند (پایین همین کارت).</p>
     <div class="treatments" id="treatments"></div>
+    <div class="custom-zones" id="customZones">
+      <h3>نقاط اضافه‌شده توسط پزشک</h3>
+      <p class="muted">روی «افزودن نقطه» بزنید، بعد روی عکس بزنید تا نقطه‌ی جدید (۱۱، ۱۲، …) اضافه شود. برای هر نقطه درمان، شدت و مقدار را انتخاب کنید — مثل ۱۰ ناحیه‌ی دیگر در عکس بعد اعمال می‌شود.</p>
+      <button class="btn btn-ghost" id="addPointBtn" type="button">+ افزودن نقطه روی عکس</button>
+      <p class="muted" id="addPointHint" hidden>حالت افزودن فعال است — روی عکس بزنید تا نقطه اضافه شود؛ برای تمام کردن دوباره همان دکمه را بزنید.</p>
+      <div class="treatments" id="customZoneRows"></div>
+    </div>
     <div class="do-not-touch" id="doNotTouch" hidden>
       <h3>ناحیه‌هایی که نباید دست خورد</h3>
       <ul id="doNotTouchList"></ul>
@@ -70,36 +77,32 @@
 
   <section class="card after-card" id="afterCard" hidden>
     <h2>پیش‌نمایش «بعد»</h2>
-    <p class="muted">سمت چپ «قبل» است، سمت راست «بعد». اسلایدر را بکشید، یا با دکمه‌ها فقط قبل یا فقط بعد را ببینید؛ برای دیدن جزئیات زوم کنید.</p>
-    <div class="compare" id="compareBox" dir="ltr">
-      <img id="afterImg" alt="پیش‌نمایش بعد">
-      <div class="before-wrap" id="beforeWrap"><img id="beforeImg" alt="قبل"></div>
-      <span class="compare-label before-label">قبل</span>
-      <span class="compare-label after-label">بعد</span>
-      <div class="compare-divider" id="compareDivider"><span class="compare-handle">↔</span></div>
-      <input type="range" id="compareSlider" min="0" max="100" value="50" aria-label="مقایسه قبل و بعد">
-    </div>
-    <div class="compare-toggles">
-      <button class="btn btn-ghost" id="compareBeforeBtn" type="button">فقط قبل</button>
-      <button class="btn btn-ghost" id="compareSplitBtn" type="button">نصف‌نصف</button>
-      <button class="btn btn-ghost" id="compareAfterBtn" type="button">فقط بعد</button>
-    </div>
-    <div class="zoom-controls">
-      <button class="btn btn-ghost" id="zoomOut" type="button">−</button>
-      <input type="range" id="zoomSlider" min="1" max="3" step="0.25" value="1" aria-label="زوم">
-      <button class="btn btn-ghost" id="zoomIn" type="button">+</button>
-      <button class="btn btn-ghost" id="zoomReset" type="button">بازنشانی زوم</button>
-      <span id="zoomLabel">زوم: ۱×</span>
-    </div>
-    <div class="preview-level">
-      <span>شدت پیش‌نمایش:</span>
-      <span class="seg-group">
-        <button class="btn btn-ghost" id="previewGentle" type="button">ملایم</button>
-        <button class="btn btn-ghost active" id="previewStandard" type="button">استاندارد</button>
-      </span>
+    <p class="muted">هنوز عکس بعد ساخته نشده است — درمان‌ها را انتخاب کنید و دکمه‌ی زیر را بزنید. مقایسه‌ی قبل و بعد فقط بعد از ساخت عکس واقعی نمایش داده می‌شود.</p>
+    <div id="compareWrap" hidden>
+      <p class="muted">سمت چپ «قبل» است، سمت راست «بعد». اسلایدر را بکشید، یا با دکمه‌ها فقط قبل یا فقط بعد را ببینید؛ برای دیدن جزئیات زوم کنید.</p>
+      <div class="compare" id="compareBox" dir="ltr">
+        <img id="afterImg" alt="پیش‌نمایش بعد">
+        <div class="before-wrap" id="beforeWrap"><img id="beforeImg" alt="قبل"></div>
+        <span class="compare-label before-label">قبل</span>
+        <span class="compare-label after-label">بعد</span>
+        <div class="compare-divider" id="compareDivider"><span class="compare-handle">↔</span></div>
+        <input type="range" id="compareSlider" min="0" max="100" value="50" aria-label="مقایسه قبل و بعد">
+      </div>
+      <div class="compare-toggles">
+        <button class="btn btn-ghost" id="compareBeforeBtn" type="button">فقط قبل</button>
+        <button class="btn btn-ghost" id="compareSplitBtn" type="button">نصف‌نصف</button>
+        <button class="btn btn-ghost" id="compareAfterBtn" type="button">فقط بعد</button>
+      </div>
+      <div class="zoom-controls">
+        <button class="btn btn-ghost" id="zoomOut" type="button">−</button>
+        <input type="range" id="zoomSlider" min="1" max="3" step="0.25" value="1" aria-label="زوم">
+        <button class="btn btn-ghost" id="zoomIn" type="button">+</button>
+        <button class="btn btn-ghost" id="zoomReset" type="button">بازنشانی زوم</button>
+        <span id="zoomLabel">زوم: ۱×</span>
+      </div>
     </div>
     <button class="btn btn-primary" id="simulateBtn" type="button">ساخت عکس واقعی «بعد»</button>
-    <p class="muted" id="simulateStatus">تا وقتی عکس واقعی ساخته نشده، پیش‌نمایش با فیلتر نمایشی است. هر عکس واقعی با مدل پرو حدود ۰٫۱۳ تا ۰٫۲۵ دلار هزینه دارد.</p>
+    <p class="muted" id="simulateStatus">عکس بعد فقط بعد از زدن دکمه ساخته و نمایش داده می‌شود. هر عکس واقعی با مدل پرو حدود ۰٫۱۳ تا ۰٫۲۵ دلار هزینه دارد.</p>
   </section>
 
   <section class="card plan-card" id="planCard" hidden>

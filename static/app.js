@@ -32,7 +32,11 @@ $(function () {
   const SKIN_TREATMENT = { id: "skin-treatment", name: "درمان‌های جوانسازی پوست", unit: "", unitFa: "" };
   let analysis = null;
   let selectedZone = null;
-  let previewLevel = "استاندارد"; // "ملایم" = each intensity one step gentler
+  // Doctor-added points (11, 12, ...) — 2026-12-05. Treatment, intensity
+  // and amount live in the custom row; the array only holds the point.
+  let customZones = [];
+  let nextCustomNum = 11;
+  let addMode = false;
   // Declared up here (not further down) so showPhoto() can run synchronously
   // at startup — a let declared below its first use throws a TDZ error.
   let zoom = 1, panX = 0, panY = 0;
@@ -50,18 +54,6 @@ $(function () {
       .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
 
-  // Preview level toggle: ملایم shows the subtle end of the range first.
-  $("#previewGentle").on("click", function () {
-    previewLevel = "ملایم";
-    $("#previewGentle").addClass("active");
-    $("#previewStandard").removeClass("active");
-  });
-  $("#previewStandard").on("click", function () {
-    previewLevel = "استاندارد";
-    $("#previewStandard").addClass("active");
-    $("#previewGentle").removeClass("active");
-  });
-
   // `file` is the uploaded File (or null for the sample): analyze/simulate
   // shrink and send this, not the <input> (which is cleared on change).
   function showPhoto(src, file) {
@@ -75,9 +67,11 @@ $(function () {
     // and zone markers so the new photo starts clean.
     $(".page").removeClass("split");
     $("#resultCard, #zonesCard, #treatmentsCard, #afterCard, #planCard").prop("hidden", true);
+    $("#compareWrap").prop("hidden", true);
     $("#zoneMarkers").empty();
     analysis = null;
     realAfter = false;
+    clearCustomZones();
   }
 
   $("#photoInput").on("change", function () {
@@ -204,6 +198,7 @@ $(function () {
     const list = [];
     $(".treatment").each(function () {
       if (!$(this).find(".doctor-check").is(":checked")) return;
+      if (!$(this).data("id")) return; // custom row without a treatment chosen yet
       const item = {
         id: $(this).data("id"),
         intensity: $(this).find(".intensity button.active").text(),
@@ -221,29 +216,9 @@ $(function () {
     return list;
   }
 
-  function updateAfter() {
-    // Demo-only preview: a filter on the SAME photo, strength follows the
-    // selected intensities. Skipped once the real after-photo is shown.
-    const levels = { "خفیف": 1, "ملایم": 2, "محسوس": 3 };
-    let total = 0, count = 0;
-    $(".treatment").each(function () {
-      if (!$(this).find(".doctor-check").is(":checked")) return;
-      count += 1;
-      total += levels[$(this).find(".intensity button.active").text()] || 2;
-    });
-    const strength = count === 0 ? 0 : total / count; // 0..3
-    const blur = (strength * 0.35).toFixed(2);
-    const bright = (1 + strength * 0.02).toFixed(2);
-    if (!realAfter) {
-      $("#afterImg").css(
-        "filter",
-        `brightness(${bright}) saturate(1.08) contrast(0.97) blur(${blur}px)`
-      );
-    }
-    // The compare card is never hidden here anymore: it is shown right after
-    // analysis with the filter preview, even with no treatment checked, so
-    // the doctor always sees where "before / after" lives.
-  }
+  // The old demo filter preview is gone (2026-12-05): the compare shows
+  // ONLY a real after-photo, so there is nothing to preview before simulate.
+  // updatePlan no longer calls anything here.
 
   // Real after-photo: POST /api/simulate with the photo + doctor's plan.
   $("#simulateBtn").on("click", function () {
@@ -261,7 +236,6 @@ $(function () {
       const form = new FormData();
       form.append("file", blob, name);
       form.append("treatments", JSON.stringify(selected));
-      form.append("preview", previewLevel);
       $.ajax({
         url: "/api/simulate", method: "POST", data: form,
         processData: false, contentType: false, timeout: 180000,
@@ -273,9 +247,12 @@ $(function () {
             return;
           }
           realAfter = true;
+          // The compare appears only now that a real after-photo exists.
+          $("#compareWrap").prop("hidden", false);
           $("#afterImg").attr("src", data.image).css("filter", "none");
           $("#simulateStatus").text("عکس واقعی ساخته شد — " + (data.disclaimer || ""));
           setCompare(50);
+          markCompareBtn("#compareSplitBtn");
           // Bring the result to the doctor: scroll the compare into view.
           $("#afterCard")[0].scrollIntoView({ behavior: "smooth", block: "start" });
         },
@@ -355,19 +332,17 @@ $(function () {
     } else {
       badge.addClass("real-badge").text("تحلیل واقعی — با درگاه هرموز");
     }
-    // The compare card is shown right after analysis with the filter preview
-    // as the "after" side — it is NOT gated on a successful real simulate
-    // (that gate is why the doctor could not find the compare at all).
+    // The compare stays hidden until a real after-photo exists (2026-12-05):
+    // the button below is reachable, the slider is not shown yet.
     $("#resultCard, #zonesCard, #treatmentsCard, #planCard, #afterCard").prop("hidden", false);
+    $("#compareWrap").prop("hidden", true);
     $("#uploadHint").text("تحلیل انجام شد — نتیجه را ببینید.");
     const src = $("#photoPreview").attr("src");
     if (src) { $("#afterImg, #beforeImg").attr("src", src); $("#afterImg").css("filter", ""); }
     $("#simulateStatus").text(
-      "تا وقتی عکس واقعی ساخته نشده، پیش‌نمایش با فیلتر نمایشی است. " +
+      "هنوز عکس بعد ساخته نشده است. " +
       (data.image_cost_note || "هر عکس واقعی با مدل پرو حدود ۰٫۱۳ تا ۰٫۲۵ دلار هزینه دارد.")
     );
-    setCompare(50);
-    markCompareBtn("#compareSplitBtn");
     applyZoom();
 
     // Quality + agreement note: photo problems and run-to-run disagreement
@@ -422,6 +397,8 @@ $(function () {
         `<span class="zone-dot" data-id="${z.id}" style="left:${left}%; top:${top}%">${z.id}</span>`
       );
     });
+    // Re-analysis wipes the markers above — put the doctor's own points back.
+    renderCustomMarkers();
     if ((data.zones || []).length) selectZone(data.zones[0].id);
     else $("#zoneNote").text("");
 
@@ -530,7 +507,136 @@ $(function () {
     $("#zoneNote").text(z.note ? (head ? head + " — " + z.note : z.note) : head);
   }
 
+  // ---- Doctor-added points (11, 12, ...) — 2026-12-05 ----
+  // The doctor can add a point the analysis did not list: arm add-mode,
+  // click the photo, then pick the treatment + intensity + amount for the
+  // new point. Custom rows reuse the .treatment structure, so
+  // selectedTreatments() and the plan list pick them up like the 10
+  // analysis rows — the simulate prompt cannot tell them apart.
+  function customTreatmentOptions() {
+    const opts = ['<option value="">— انتخاب درمان —</option>'];
+    Object.values(ZONE_TREATMENT).forEach((t) => {
+      opts.push(`<option value="${t.id}">${esc(t.name)} (${esc(t.unitFa)})</option>`);
+    });
+    opts.push(`<option value="${SKIN_TREATMENT.id}">${esc(SKIN_TREATMENT.name)}</option>`);
+    return opts.join("");
+  }
+
+  function renderCustomMarkers() {
+    $("#zoneMarkers .custom-dot").remove();
+    customZones.forEach((z) => {
+      $("#zoneMarkers").append(
+        `<span class="zone-dot custom-dot" data-custom="${z.n}" style="left:${z.x}%; top:${z.y}%">${z.n}</span>`
+      );
+    });
+  }
+
+  function customRowHtml(z) {
+    const buttons = INTENSITIES.map((label) =>
+      `<button type="button" data-intensity="${label}" class="${label === "محسوس" ? "active" : ""}">${label}</button>`
+    ).join("");
+    return `<div class="treatment custom-treatment" data-id="" data-zone="${z.n}" data-unit="">
+      <div class="treatment-head"><h3>نقطه‌ی ${z.n} — درمان را انتخاب کنید</h3><button class="btn btn-ghost custom-delete" type="button" data-custom="${z.n}">✕ حذف</button></div>
+      <div class="treatment-zone">ناحیه: نقطه‌ی ${z.n} روی عکس</div>
+      <select class="custom-select" data-custom="${z.n}">${customTreatmentOptions()}</select>
+      <div class="intensity">${buttons}</div>
+      <div class="amount" hidden><label>مقدار پزشک: <input type="text" class="amount-input" inputmode="decimal" placeholder="مثلاً 2" autocomplete="off"> <span class="amount-unit"></span></label></div>
+      <label class="doctor-toggle"><input type="checkbox" class="doctor-check"> انتخاب پزشک</label>
+    </div>`;
+  }
+
+  function focusCustomRow(n) {
+    const row = $(`.custom-treatment[data-zone="${n}"]`);
+    if (!row.length) return;
+    row[0].scrollIntoView({ behavior: "smooth", block: "center" });
+    $(".treatment").removeClass("highlight");
+    row.addClass("highlight");
+    clearTimeout(window._planHighlightTimer);
+    window._planHighlightTimer = setTimeout(() => row.removeClass("highlight"), 3000);
+  }
+
+  function clearCustomZones() {
+    customZones = [];
+    nextCustomNum = 11;
+    addMode = false;
+    $("#zoneMarkers .custom-dot").remove();
+    $("#customZoneRows").empty();
+    $("#photoBox").removeClass("adding");
+    $("#addPointHint").prop("hidden", true);
+    $("#addPointBtn").removeClass("active").text("+ افزودن نقطه روی عکس");
+  }
+
+  $("#addPointBtn").on("click", function () {
+    addMode = !addMode;
+    $(this).toggleClass("active", addMode);
+    $(this).text(addMode ? "لغو افزودن نقطه" : "+ افزودن نقطه روی عکس");
+    $("#photoBox").toggleClass("adding", addMode);
+    $("#addPointHint").prop("hidden", !addMode);
+  });
+
+  // Click on the photo while add-mode is armed = place a new point.
+  // A click on an existing marker is not a new point (the marker's own
+  // handler runs instead).
+  $("#photoBox").on("click", function (e) {
+    if (!addMode) return;
+    if ($(e.target).closest(".zone-dot").length) return;
+    const rect = this.getBoundingClientRect();
+    const x = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
+    const y = Math.max(0, Math.min(100, ((e.clientY - rect.top) / rect.height) * 100));
+    const z = { n: nextCustomNum++, x: +x.toFixed(1), y: +y.toFixed(1) };
+    customZones.push(z);
+    $("#zoneMarkers").append(
+      `<span class="zone-dot custom-dot" data-custom="${z.n}" style="left:${z.x}%; top:${z.y}%">${z.n}</span>`
+    );
+    $("#customZoneRows").append(customRowHtml(z));
+    focusCustomRow(z.n);
+  });
+
+  // Picking the treatment wires the row into the plan: data-id/data-unit
+  // are what selectedTreatments() reads, the amount box appears only when
+  // the treatment has a unit, and the row auto-checks.
+  $(document).on("change", ".custom-select", function () {
+    const n = $(this).data("custom");
+    const row = $(`.custom-treatment[data-zone="${n}"]`);
+    const id = $(this).val();
+    const def = Object.values(ZONE_TREATMENT).find((t) => t.id === id)
+      || (id === SKIN_TREATMENT.id ? SKIN_TREATMENT : null);
+    row.attr("data-id", id || "");
+    row.attr("data-unit", def ? def.unit : "");
+    row.find("h3").text(`نقطه‌ی ${n} — ${def ? def.name : "درمان را انتخاب کنید"}`);
+    const amount = row.find(".amount");
+    if (def && def.unit) {
+      amount.prop("hidden", false);
+      amount.find(".amount-unit").text(def.unitFa);
+    } else {
+      amount.prop("hidden", true);
+      amount.find(".amount-input").val("");
+    }
+    if (def) {
+      row.find(".doctor-check").prop("checked", true);
+      updatePlan();
+    }
+  });
+
+  $(document).on("click", ".custom-delete", function () {
+    const n = $(this).data("custom");
+    customZones = customZones.filter((z) => z.n !== n);
+    $(`.custom-dot[data-custom="${n}"]`).remove();
+    $(`.custom-treatment[data-zone="${n}"]`).remove();
+    updatePlan();
+  });
+
+  $(document).on("click", ".custom-dot", function () {
+    const n = Number($(this).data("custom"));
+    $(".chip, .zone-dot").removeClass("active");
+    $(this).addClass("active");
+    const row = $(`.custom-treatment[data-zone="${n}"]`);
+    $("#zoneNote").text(row.length ? row.find("h3").text() : "");
+    focusCustomRow(n);
+  });
+
   $(document).on("click", ".chip, .zone-dot", function () {
+    if ($(this).hasClass("custom-dot")) return; // handled by the .custom-dot handler above
     const id = Number($(this).data("id"));
     selectZone(id);
     focusPlanRow(id);
@@ -559,6 +665,5 @@ $(function () {
     $("#planSummary").text(
       count === 0 ? "هنوز درمانی انتخاب نشده است." : `${count} درمان انتخاب شده است.`
     );
-    updateAfter();
   }
 });
