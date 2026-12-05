@@ -8,8 +8,12 @@ $(function () {
   // Marker positions (% of the photo box). Tuned for close-up front selfies:
   // the face fills most of the frame, so the lower markers sit higher than
   // before — jawline/chin used to land on the neck/shirt. Fixed % is still
-  // approximate without face detection.
-  const ZONE_POS = { 1: [50, 18], 2: [50, 34], 3: [70, 44], 4: [50, 48], 5: [62, 60], 6: [60, 70], 7: [50, 66], 8: [30, 50], 9: [50, 72], 10: [50, 78] };
+  // approximate without face detection. 2026-12-05: markers 3 and 8 moved
+  // inward (3: 70->63, 8: 30->36, y 50->53) — measured against MediaPipe
+  // landmarks on 3 photos, the old values sat on/outside the face edge on
+  // wider shots (test_woman face spans only 36-64% wide; outer eye 59-67%,
+  // cheek apple 25-38%).
+  const ZONE_POS = { 1: [50, 18], 2: [50, 34], 3: [63, 44], 4: [50, 48], 5: [62, 60], 6: [60, 70], 7: [50, 66], 8: [36, 53], 9: [50, 72], 10: [50, 78] };
   // Zone -> the treatment that belongs to it. The plan lists ALL 10 zones
   // (plus whole-face skin treatment), each with its own checkbox + intensity;
   // the model's suggestions only pre-check / pre-set the intensity.
