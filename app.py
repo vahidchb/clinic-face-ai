@@ -187,41 +187,50 @@ EXAMPLE_PREAMBLE = (
     "The example photos may differ in framing or lighting; ignore that."
 )
 EXAMPLES_MANIFEST = {
+    # treatment -> (before, after, level, kind, detail, amount)
+    # amount: the example's known dose ("0.5cc", "48units") or "" when
+    # unknown. The caption compares AMOUNTS when both sides have one
+    # (2026-12-05 fix: a 0.5cc request was told "STRONGER than the 0.5cc
+    # example" because only levels were compared).
     "forehead-botox": ("forehead-botox_real_before.jpg",
                        "forehead-botox_real_after.jpg", "محسوس", "real",
-                       "forehead Botox: horizontal lines smoothed away"),
+                       "forehead Botox: horizontal lines smoothed away", ""),
     "frown-botox": ("frown-botox_real_before.jpg",
                     "frown-botox_real_after.jpg", "محسوس", "real",
-                    "frown-line Botox: deep vertical 11-lines between the brows erased"),
+                    "frown-line Botox: deep vertical 11-lines between the brows erased",
+                    "48units"),
     "eyes-botox": ("eyes-botox_real_before.jpg",
                    "eyes-botox_real_after.jpg", "ملایم", "real",
-                   "crow's-feet Botox: lines at the outer eye corner smoothed, brow slightly lifted"),
+                   "crow's-feet Botox: lines at the outer eye corner smoothed, brow slightly lifted",
+                   "37units"),
     "undereye-filler": ("undereye-filler_real_before.jpg",
                         "undereye-filler_real_after.jpg", "ملایم", "real",
-                        "under-eye filler (1cc): hollows and bags smoothed"),
+                        "under-eye filler (1cc): hollows and bags smoothed", "1cc"),
     "nasolabial-filler": ("nasolabial-filler_real_before.jpg",
                           "nasolabial-filler_real_after.jpg", "ملایم", "real",
-                          "nasolabial filler: deep smile lines softened"),
+                          "nasolabial filler: deep smile lines softened", ""),
     "marionette-filler": ("marionette-filler_real_before.jpg",
                           "marionette-filler_real_after.jpg", "ملایم", "real",
-                          "marionette filler: crease from the mouth corner softened"),
+                          "marionette filler: crease from the mouth corner softened", ""),
     "cheek-filler": ("cheek-filler_real_before.jpg",
                      "cheek-filler_real_after.jpg", "ملایم", "real",
-                     "cheek filler 1.0 mL Voluma: cheeks fuller and lifted, nasolabial folds softened"),
+                     "cheek filler 1.0 mL Voluma: cheeks fuller and lifted, nasolabial folds softened",
+                     "1cc"),
     "jawline-filler": ("jawline-filler_real_before.jpg",
                        "jawline-filler_real_after.jpg", "ملایم", "real",
-                       "jawline filler: jaw angle more defined, jawline more continuous"),
+                       "jawline filler: jaw angle more defined, jawline more continuous", ""),
     "chin-filler": ("chin-filler_real_before.jpg",
                     "chin-filler_real_after.jpg", "ملایم", "real",
-                    "chin filler: chin more projected in profile"),
+                    "chin filler: chin more projected in profile", ""),
     "skin-treatment": ("skin-treatment_real_before.jpg",
                        "skin-treatment_real_after.jpg", "ملایم", "real",
-                       "skin booster (Profhilo 2cc): fine crepey lines reduced, skin smoother"),
+                       "skin booster (Profhilo 2cc): fine crepey lines reduced, skin smoother",
+                       "2cc"),
 }
 _LIP_REAL = ("lip_real05_before.jpg", "lip_real05_after.jpg", "خفیف", "real",
-             "lip filler 0.5cc: lips fuller but still natural")
+             "lip filler 0.5cc: lips fuller but still natural", "0.5cc")
 _LIP_SILVER = ("lip_before.jpg", "lip_after.jpg", "محسوس", "silver",
-               "lip filler: lips clearly fuller")
+               "lip filler: lips clearly fuller", "")
 _LEVEL_ORDER = {"خفیف": 0, "ملایم": 1, "محسوس": 2}
 _LEVEL_EN = {"خفیف": "SUBTLE", "ملایم": "MODERATE", "محسوس": "DRAMATIC"}
 
@@ -241,6 +250,54 @@ def _clean_amount(value):
         return ""
     num, unit = m.group(1), m.group(2) or ""
     return f"{num}{unit}" if unit else num
+
+
+def _amount_number(value):
+    """(number, unit) for a doctor/example amount, or None.
+
+    Units are normalized: ml == cc for fillers (1.0 mL Voluma == 1cc).
+    cc and units never compare — a Botox amount cannot be weighed
+    against a filler amount, so the caller falls back to levels then.
+    """
+    import re
+
+    cleaned = _clean_amount(value.lower()) if isinstance(value, str) else ""
+    m = re.match(r"^(\d+(?:\.\d+)?)\s*(cc|ml|units?)?$", cleaned)
+    if not m:
+        return None
+    unit = m.group(2) or "cc"
+    return (float(m.group(1)), "cc" if unit == "ml" else unit)
+
+
+def _caption_note(ex_level, lvl, req_amount, ex_amount):
+    """STRONGER / GENTLER / match note for one example caption.
+
+    Amounts decide when BOTH sides have one in the same unit — the
+    doctor's recorded amount is the precise instruction, the level is
+    only the coarse category. Comparing levels alone contradicted the
+    amount: a 0.5cc request at محسوس was told "STRONGER than the 0.5cc
+    example" (2026-12-05 dose test). Levels decide only when an amount
+    is missing on either side.
+    """
+    req = _amount_number(req_amount)
+    ex = _amount_number(ex_amount)
+    if req and ex and req[1] == ex[1]:
+        if req[0] == ex[0]:
+            return (f"The requested amount is the same as this example "
+                    f"({ex_amount}) — match this amount of change.")
+        direction = "STRONGER" if req[0] > ex[0] else "GENTLER"
+        return (f"This example shows {ex_amount}; the requested amount is "
+                f"{_clean_amount(req_amount)}, so make the change "
+                f"{direction} than this example.")
+    if ex_level == lvl:
+        return "Match this amount of change."
+    if _LEVEL_ORDER.get(lvl, 1) > _LEVEL_ORDER.get(ex_level, 1):
+        return (f"This example shows {_LEVEL_EN[ex_level]}; the requested "
+                f"level is {_LEVEL_EN[lvl]}, so make the change STRONGER "
+                "than this example.")
+    return (f"This example shows {_LEVEL_EN[ex_level]}; the requested "
+            f"level is {_LEVEL_EN[lvl]}, so make the change GENTLER "
+            "than this example.")
 
 
 # v5 (2026-12-03, round 3 winner): concrete visual targets for the zones
@@ -356,22 +413,13 @@ def _example_parts(treatments):
         ex = _pick_example(t.get("id", ""), t.get("intensity", "ملایم"))
         if ex is None:
             continue
-        before, after, ex_level, kind, detail = ex
+        before, after, ex_level, kind, detail, ex_amount = ex
         before_p = os.path.join(EXAMPLES_DIR, before)
         after_p = os.path.join(EXAMPLES_DIR, after)
         if not (os.path.isfile(before_p) and os.path.isfile(after_p)):
             continue
         lvl = t.get("intensity", "ملایم")
-        if ex_level == lvl:
-            note = "Match this amount of change."
-        elif _LEVEL_ORDER.get(lvl, 1) > _LEVEL_ORDER.get(ex_level, 1):
-            note = (f"This example shows {_LEVEL_EN[ex_level]}; the requested "
-                    f"level is {_LEVEL_EN[lvl]}, so make the change STRONGER "
-                    "than this example.")
-        else:
-            note = (f"This example shows {_LEVEL_EN[ex_level]}; the requested "
-                    f"level is {_LEVEL_EN[lvl]}, so make the change GENTLER "
-                    "than this example.")
+        note = _caption_note(ex_level, lvl, t.get("amount", ""), ex_amount)
         parts.append((
             f"EXAMPLE {len(parts) + 1} — {detail}, "
             f"{_LEVEL_EN[ex_level]} level ({kind} example): "
