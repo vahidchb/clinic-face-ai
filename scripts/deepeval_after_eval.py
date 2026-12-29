@@ -81,7 +81,14 @@ def main():
         ),
     )
 
-    judge = OpenAIModel(
+    class GatewayJudge(OpenAIModel):
+        # DeepEval only whitelists OpenAI model names for multimodal;
+        # our judge is Gemini behind the Hormouz gateway, which does
+        # accept images, so declare that explicitly.
+        def supports_multimodal(self):
+            return True
+
+    judge = GatewayJudge(
         model=os.getenv("AI_VISION_MODEL", "google/gemini-3.1-flash-lite"),
         base_url=os.getenv("AI_GATEWAY_BASE_URL", "https://api.hormouz.net/v1"),
         api_key=api_key,
