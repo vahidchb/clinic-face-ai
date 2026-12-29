@@ -44,7 +44,6 @@ def main():
     if not api_key:
         sys.exit("AI_GATEWAY_API_KEY not found (put it in .env like the app).")
 
-    from deepeval import evaluate
     from deepeval.metrics import GEval
     from deepeval.models import OpenAIModel
     from deepeval.test_case import LLMTestCase, MLLMImage, SingleTurnParams
@@ -114,9 +113,13 @@ def main():
         ],
         threshold=0.7,
         model=judge,
+        async_mode=False,
     )
 
-    evaluate(test_cases=[test_case], metrics=[metric])
+    # Direct measure(), not deepeval.evaluate(): evaluate() writes a
+    # test-run cache that crashes on Windows without portalocker[win32]
+    # (cached_test_run is None) AFTER the paid judge call returns.
+    metric.measure(test_case)
     print("Score:", metric.score)
     print("Reason:", metric.reason)
 
