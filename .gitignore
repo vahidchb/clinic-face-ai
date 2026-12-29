@@ -12,3 +12,6 @@ models/
 # Few-shot reference examples (other clinics' patient photos) — reference
 # material for the server only, never committed to the public repo.
 examples/
+
+# Eval cases hold real patient photos — never commit.
+eval/

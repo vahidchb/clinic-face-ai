@@ -243,7 +243,7 @@ EXAMPLE_PREAMBLE = (
 )
 EXAMPLES_MANIFEST = {
     # treatment -> (before, after, level, kind, detail, amount)
-    # amount: the example's known dose ("0.5cc", "48units") or "" when
+    # amount: the example's known dose ("0.5cc", "") or "" when
     # unknown. The caption compares AMOUNTS when both sides have one
     # (2026-12-05 fix: a 0.5cc request was told "STRONGER than the 0.5cc
     # example" because only levels were compared).
@@ -253,24 +253,24 @@ EXAMPLES_MANIFEST = {
     "frown-botox": ("frown-botox_real_before.jpg",
                     "frown-botox_real_after.jpg", "محسوس", "real",
                     "frown-line Botox: deep vertical 11-lines between the brows erased",
-                    "48units"),
+                    ""),
     "eyes-botox": ("eyes-botox_real_before.jpg",
                    "eyes-botox_real_after.jpg", "ملایم", "real",
                    "crow's-feet Botox: lines at the outer eye corner smoothed, brow slightly lifted",
-                   "37units"),
+                   ""),
     "undereye-filler": ("undereye-filler_real_before.jpg",
                         "undereye-filler_real_after.jpg", "ملایم", "real",
-                        "under-eye filler (1cc): hollows and bags smoothed", "1cc"),
+                        "under-eye filler: hollows and bags smoothed", ""),
     "nasolabial-filler": ("nasolabial-filler_real_before.jpg",
                           "nasolabial-filler_real_after.jpg", "ملایم", "real",
                           "nasolabial filler: deep smile lines softened", ""),
     "marionette-filler": ("marionette-filler_real_before.jpg",
                           "marionette-filler_real_after.jpg", "ملایم", "real",
-                          "marionette filler: crease from the mouth corner softened", ""),
+                          "marionette and nasolabial filler: creases around the mouth softened", ""),
     "cheek-filler": ("cheek-filler_real_before.jpg",
                      "cheek-filler_real_after.jpg", "ملایم", "real",
-                     "cheek filler 1.0 mL Voluma: cheeks fuller and lifted, nasolabial folds softened",
-                     "1cc"),
+                     "cheek filler: cheeks fuller and lifted, nasolabial folds softened",
+                     ""),
     "jawline-filler": ("jawline-filler_real_before.jpg",
                        "jawline-filler_real_after.jpg", "ملایم", "real",
                        "jawline filler: jaw angle more defined, jawline more continuous", ""),
@@ -279,11 +279,11 @@ EXAMPLES_MANIFEST = {
                     "chin filler: chin more projected in profile", ""),
     "skin-treatment": ("skin-treatment_real_before.jpg",
                        "skin-treatment_real_after.jpg", "ملایم", "real",
-                       "skin booster (Profhilo 2cc): fine crepey lines reduced, skin smoother",
-                       "2cc"),
+                       "mesogel skin rejuvenation: skin brighter, smoother and more hydrated",
+                       ""),
 }
-_LIP_REAL = ("lip_real05_before.jpg", "lip_real05_after.jpg", "خفیف", "real",
-             "lip filler 0.5cc: lips fuller but still natural", "0.5cc")
+_LIP_REAL = ("lip_real05_before.jpg", "lip_real05_after.jpg", "محسوس", "real",
+             "lip filler: lips clearly fuller, shown immediately after injection", "")
 _LIP_SILVER = ("lip_before.jpg", "lip_after.jpg", "محسوس", "silver",
                "lip filler: lips clearly fuller", "")
 _LEVEL_ORDER = {"خفیف": 0, "ملایم": 1, "محسوس": 2}
@@ -454,7 +454,11 @@ def build_simulate_prompt(treatments, preview="استاندارد"):
     return prompt + (
         "Change only the listed areas. Keep everything else exactly the same: "
         "identity, eyes, nose, expression, pose, framing, hair color and style, "
-        "eye color, skin tone, background, lighting, clothing. Photorealistic."
+        "eye color, skin tone, background, lighting, clothing. "
+        "Makeup may be slightly enhanced, as the patient could do that "
+        "herself, but skin texture must stay exactly as in the original "
+        "photo: same pores, same fine lines, same blemishes — no skin "
+        "smoothing, no beauty filter, no airbrushing. Photorealistic."
     )
 
 
