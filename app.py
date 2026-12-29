@@ -21,10 +21,13 @@ The doctor sets the exact amount.
 
 import asyncio
 import base64
+import hmac
 import json
 import os
+import time
+from collections import defaultdict, deque
 
-from fastapi import FastAPI, File, Form, UploadFile
+from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
@@ -73,6 +76,58 @@ IMAGE_COST_NOTES = {
 IMAGE_COST_NOTE = IMAGE_COST_NOTES.get(
     IMAGE_MODEL, "هزینه‌ی هر عکس واقعی «بعد» را در داشبورد درگاه ببینید."
 )
+
+# Access lock for the paid endpoints. The analyze/simulate calls spend
+# real gateway credit, so a public URL without a lock lets anyone burn
+# the balance. Set APP_ACCESS_TOKEN in .env and the frontend asks the
+# doctor for it once (kept in the phone's localStorage, sent as the
+# X-Access-Token header). Unset = open, for local/LAN use only.
+APP_ACCESS_TOKEN = _clean_env("APP_ACCESS_TOKEN")
+
+
+def _authorized(request: Request) -> bool:
+    if not APP_ACCESS_TOKEN:
+        return True
+    given = request.headers.get("x-access-token", "")
+    return hmac.compare_digest(given, APP_ACCESS_TOKEN)
+
+
+UNAUTHORIZED = {
+    "error": "unauthorized",
+    "message": "برای استفاده از برنامه رمز دسترسی لازم است.",
+}
+
+# Per-IP hourly caps on the paid endpoints — a second line of defence
+# behind the token, so a leaked link cannot drain the gateway in a
+# loop. In-memory only: counts reset on restart, and behind a proxy
+# every visitor shares the proxy's IP unless the proxy forwards the
+# real one (uvicorn --proxy-headers).
+RATE_LIMITS = {
+    "analyze": int(_clean_env("RATE_LIMIT_ANALYZE_PER_HOUR", "60") or 60),
+    "simulate": int(_clean_env("RATE_LIMIT_SIMULATE_PER_HOUR", "30") or 30),
+}
+_rate_hits = defaultdict(deque)
+
+
+def _rate_limited(kind: str, request: Request) -> bool:
+    limit = RATE_LIMITS.get(kind, 0)
+    if limit <= 0:
+        return False
+    ip = request.client.host if request.client else "unknown"
+    now = time.time()
+    hits = _rate_hits[(kind, ip)]
+    while hits and hits[0] <= now - 3600:
+        hits.popleft()
+    if len(hits) >= limit:
+        return True
+    hits.append(now)
+    return False
+
+
+RATE_LIMITED = {
+    "error": "rate_limited",
+    "message": "تعداد درخواست‌ها در این ساعت زیاد شده است — کمی بعد دوباره امتحان کنید.",
+}
 
 ANALYZE_SYSTEM_PROMPT = (
     "You are an experienced aesthetic dermatologist with 15 years of clinical "
@@ -364,6 +419,18 @@ def build_simulate_prompt(treatments, preview="استاندارد"):
         amount = _clean_amount(t.get("amount", ""))
         if amount and clauses:
             clauses[-1] = f"{clauses[-1]} ({amount})"
+        # Doctor-added point (11, 12, ...): its place on the photo rides
+        # along as x/y percentages, so the model knows WHERE on the face
+        # this treatment belongs — without it a custom point was just a
+        # second copy of a standard zone treatment.
+        x, y = t.get("x"), t.get("y")
+        if clauses and isinstance(x, (int, float)) and isinstance(y, (int, float)) \
+                and 0 <= x <= 100 and 0 <= y <= 100:
+            clauses[-1] = (
+                f"{clauses[-1]} — at the doctor-marked point, about "
+                f"{round(x)}% from the left and {round(y)}% from the top "
+                "of the photo"
+            )
         by_level.setdefault(intensity, []).extend(clauses)
     groups = []
     seen = set()
@@ -669,15 +736,15 @@ async def gateway_analysis_twice(image_bytes: bytes):
     one alone with a note if only one succeeded. Only if both fail does the
     error reach the endpoint. (The first run used to be unprotected, so one
     transient gateway error failed the whole analysis.)"""
-    results = []
-    last_exc = None
-    for _ in range(2):
-        try:
-            results.append(await gateway_analysis(image_bytes))
-        except Exception as exc:
-            last_exc = exc
-        if len(results) == 2:
-            break
+    # Both runs at once, not one after the other: they are independent
+    # calls on the same photo, so sequential runs only doubled the wait.
+    outcomes = await asyncio.gather(
+        gateway_analysis(image_bytes),
+        gateway_analysis(image_bytes),
+        return_exceptions=True,
+    )
+    results = [o for o in outcomes if not isinstance(o, Exception)]
+    last_exc = next((o for o in outcomes if isinstance(o, Exception)), None)
     if len(results) == 2:
         return _merge_analyses(results[0], results[1])
     if len(results) == 1:
@@ -816,13 +883,38 @@ async def index():
     return FileResponse(os.path.join(STATIC_DIR, "index.html"))
 
 
+@app.get("/manifest.json")
+async def manifest():
+    # PWA manifest at the root so start_url/scope "/" install cleanly
+    # on iPhone (Add to Home Screen) and Android (install prompt).
+    return FileResponse(
+        os.path.join(STATIC_DIR, "manifest.json"),
+        media_type="application/manifest+json",
+    )
+
+
+@app.get("/sw.js")
+async def service_worker():
+    # A service worker can only control pages under its own path, so it
+    # must be served from "/" — not from /static/ — to cover the app.
+    return FileResponse(
+        os.path.join(STATIC_DIR, "sw.js"),
+        media_type="application/javascript",
+        headers={"Service-Worker-Allowed": "/"},
+    )
+
+
 @app.get("/api/health")
 async def health():
     return {"ok": True, "gateway": bool(GATEWAY_BASE_URL and GATEWAY_API_KEY)}
 
 
 @app.post("/api/analyze")
-async def analyze(file: UploadFile = File(...)):
+async def analyze(request: Request, file: UploadFile = File(...)):
+    if not _authorized(request):
+        return UNAUTHORIZED
+    if _rate_limited("analyze", request):
+        return RATE_LIMITED
     image_bytes = await file.read()
     gate = _photo_gate_error(image_bytes)
     if gate not in (None, "not_an_image"):
@@ -833,13 +925,16 @@ async def analyze(file: UploadFile = File(...)):
         try:
             return await gateway_analysis_twice(image_bytes)
         except Exception as exc:  # gateway down / bad key: fail loudly, no fake data
+            # The raw gateway error stays in the server log; the patient
+            # sees a plain sentence, not provider internals.
             print(f"analyze gateway failed: {exc}", flush=True)
-            return {"error": f"gateway failed: {exc}"}
+            return {"error": "تحلیل انجام نشد — اتصال به درگاه برقرار نشد؛ کمی بعد دوباره امتحان کنید."}
     return _normalize_analysis(demo_analysis())
 
 
 @app.post("/api/simulate")
 async def simulate(
+    request: Request,
     file: UploadFile = File(...),
     treatments: str = Form(default="[]"),
     preview: str = Form(default="استاندارد"),
@@ -853,6 +948,10 @@ async def simulate(
     step gentler); "استاندارد" uses the chosen intensities as-is.
     Without a gateway key the endpoint refuses — it never fakes the photo.
     """
+    if not _authorized(request):
+        return UNAUTHORIZED
+    if _rate_limited("simulate", request):
+        return RATE_LIMITED
     image_bytes = await file.read()
     gate = _photo_gate_error(image_bytes)
     if gate not in (None, "not_an_image"):
@@ -877,11 +976,15 @@ async def simulate(
         return await gateway_simulate(image_bytes, selected, preview)
     except Exception as exc:
         print(f"simulate gateway failed: {exc}", flush=True)
-        return {"error": f"gateway failed: {exc}"}
+        return {
+            "error": "gateway_failed",
+            "message": "ساخت عکس انجام نشد — اتصال به درگاه برقرار نشد؛ کمی بعد دوباره امتحان کنید.",
+        }
 
 
 @app.post("/api/local-edit")
 async def local_edit_endpoint(
+    request: Request,
     file: UploadFile = File(...),
     zone: str = Form(default="lips"),
     effect: str = Form(default="warp"),
@@ -894,6 +997,8 @@ async def local_edit_endpoint(
     changed. Additive only — the analyze/simulate flow is untouched, and
     the import is lazy so a missing model can never break the app.
     """
+    if not _authorized(request):
+        return UNAUTHORIZED
     image_bytes = await file.read()
     gate = _photo_gate_error(image_bytes)
     if gate not in (None, "not_an_image"):
@@ -907,11 +1012,19 @@ async def local_edit_endpoint(
         jpeg, stats = await asyncio.to_thread(
             local_edit.local_edit, image_bytes, zone, effect, intensity
         )
+    except ImportError:
+        # local_edit.py (MediaPipe + OpenCV) is not in the repo yet, so
+        # on a fresh clone this endpoint cannot work. Say so plainly
+        # instead of crashing with a module error.
+        return {
+            "error": "not_available",
+            "message": "ویرایش محلی روی این سرور نصب نیست.",
+        }
     except ValueError as exc:
         return {"error": str(exc)}
     except Exception as exc:
         print(f"local-edit failed: {exc}", flush=True)
-        return {"error": f"local-edit failed: {exc}"}
+        return {"error": "ویرایش محلی انجام نشد."}
     return Response(
         content=jpeg,
         media_type="image/jpeg",

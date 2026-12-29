@@ -2,8 +2,15 @@
 <html lang="fa" dir="rtl">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<link rel="icon" href="data:,">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#0f0e13">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="تشخیص چهره">
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/static/icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
 <title>تشخیص چهره — کلینیک</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/rastikerdar/vazirmatn@v33.003/Vazirmatn-font-face.css">
 <link rel="stylesheet" href="/static/style.css">
@@ -16,6 +23,12 @@
     <h1>تشخیص چهره</h1>
     <p class="subtitle">عکس را بفرستید؛ کیفیت پوست و پیشنهاد درمان را ببینید. تصمیم نهایی با پزشک است.</p>
   </header>
+
+  <section class="card install-card" id="installCard" hidden>
+    <h2>نصب روی گوشی</h2>
+    <p class="muted" id="installHint">این صفحه را مثل یک اپ روی صفحه‌ی اصلی گوشی نصب کنید تا هر بار با یک لمس باز شود.</p>
+    <button class="btn btn-primary" id="installBtn" type="button" hidden>نصب اپ</button>
+  </section>
 
   <section class="card upload-card">
     <div class="photo-box" id="photoBox">

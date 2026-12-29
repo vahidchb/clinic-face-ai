@@ -58,6 +58,19 @@ $(function () {
       .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
 
+  // Access token for the paid endpoints (server: APP_ACCESS_TOKEN).
+  // Asked once, kept on this phone, sent as a header. When the server
+  // has no token set this never appears.
+  function authHeaders() {
+    const token = localStorage.getItem("clinicAccessToken") || "";
+    return token ? { "X-Access-Token": token } : {};
+  }
+  function askAccessToken() {
+    const token = window.prompt("رمز دسترسی برنامه را وارد کنید:");
+    if (token) localStorage.setItem("clinicAccessToken", token.trim());
+    return !!token;
+  }
+
   // `file` is the uploaded File (or null for the sample): analyze/simulate
   // shrink and send this, not the <input> (which is cleared on change).
   function showPhoto(src, file) {
@@ -155,14 +168,20 @@ $(function () {
       form.append("file", blob, name);
       $.ajax({
         url: "/api/analyze", method: "POST", data: form,
+        headers: authHeaders(),
         processData: false, contentType: false, timeout: 120000,
         success: (data) => {
           if ($("#photoPreview").attr("src") !== srcAtStart) return;
+          if (data.error === "unauthorized") {
+            $("#uploadHint").text(data.message || "رمز دسترسی لازم است.");
+            if (askAccessToken()) $("#analyzeBtn").trigger("click");
+            return;
+          }
           // A gateway failure comes back as {"error": ...} with no scores.
           // Show the real error instead of rendering it as analysis —
           // otherwise the score counter runs forever (no target to stop at).
           if (data.error) {
-            $("#uploadHint").text(data.error);
+            $("#uploadHint").text(data.message || data.error);
             return;
           }
           render(data);
@@ -215,6 +234,12 @@ $(function () {
       const num = parseFloat(raw);
       const unit = $(this).data("unit") || "";
       if (!isNaN(num) && num > 0 && unit) item.amount = num + unit;
+      // Doctor-added point: send where it sits on the photo (x/y %),
+      // so the simulate prompt can place the treatment there.
+      if ($(this).hasClass("custom-treatment")) {
+        const point = customZones.find((z) => z.n === Number($(this).data("zone")));
+        if (point) { item.x = point.x; item.y = point.y; item.point = point.n; }
+      }
       list.push(item);
     });
     return list;
@@ -242,10 +267,16 @@ $(function () {
       form.append("treatments", JSON.stringify(selected));
       $.ajax({
         url: "/api/simulate", method: "POST", data: form,
+        headers: authHeaders(),
         processData: false, contentType: false, timeout: 180000,
         success: (data) => {
           // Same stale guard as analyze: a changed photo drops the reply.
           if ($("#photoPreview").attr("src") !== src) return;
+          if (data.error === "unauthorized") {
+            $("#simulateStatus").text(data.message || "رمز دسترسی لازم است.");
+            if (askAccessToken()) $("#simulateBtn").trigger("click");
+            return;
+          }
           if (data.error) {
             $("#simulateStatus").text(data.message || data.error);
             return;
@@ -671,3 +702,64 @@ $(function () {
     );
   }
 });
+
+
+/* PWA (2026-12-19): installable web app for iPhone/Android.
+   The service worker caches only the app shell; /api/* always goes live,
+   so patient photos and Hormouz results are never cached. */
+(function () {
+  if ("serviceWorker" in navigator) {
+    window.addEventListener("load", function () {
+      navigator.serviceWorker.register("/sw.js").catch(function () {
+        /* PWA is an enhancement — the page works without it too. */
+      });
+    });
+  }
+
+  var deferredInstall = null;
+  var card = document.getElementById("installCard");
+  var btn = document.getElementById("installBtn");
+  var hint = document.getElementById("installHint");
+  if (!card) return;
+
+  var isStandalone =
+    window.matchMedia("(display-mode: standalone)").matches ||
+    window.navigator.standalone === true;
+  if (isStandalone) return;
+
+  var ua = window.navigator.userAgent || "";
+  var isIOS = /iphone|ipad|ipod/i.test(ua);
+  var isSafari = /safari/i.test(ua) && !/crios|fxios|chrome/i.test(ua);
+
+  if (isIOS && isSafari) {
+    // iOS has no install prompt: teach Add to Home Screen instead.
+    if (hint) {
+      hint.textContent =
+        "برای نصب روی آیفون: دکمه Share را بزنید، بعد Add to Home Screen را انتخاب کنید تا مثل یک اپ روی صفحه اصلی بیاید.";
+    }
+    card.hidden = false;
+  }
+
+  window.addEventListener("beforeinstallprompt", function (event) {
+    event.preventDefault();
+    deferredInstall = event;
+    if (btn) btn.hidden = false;
+    card.hidden = false;
+  });
+
+  if (btn) {
+    btn.addEventListener("click", function () {
+      if (!deferredInstall) return;
+      deferredInstall.prompt();
+      deferredInstall.userChoice.then(function () {
+        deferredInstall = null;
+        card.hidden = true;
+      });
+    });
+  }
+
+  window.addEventListener("appinstalled", function () {
+    deferredInstall = null;
+    card.hidden = true;
+  });
+})();
