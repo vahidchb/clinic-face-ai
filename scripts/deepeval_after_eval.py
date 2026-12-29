@@ -1,91 +1,118 @@
-"""DeepEval judge for clinic after-photo realism.
+"""DeepEval judge for clinic after-photo realism (deepeval 4.x API).
 
-Compares: before photo + system prompt + reference examples (input),
-app-generated after photo (actual), real clinic after photo (expected).
+What is being tested
+--------------------
+One test case = one patient. DeepEval's GEval metric sends everything
+below to a vision LLM judge, which scores 0..1 how close the app's
+after photo is to the real after photo, zone by zone.
 
-DeepEval is a framework, not an upload site: the judge is a vision LLM.
-Point it at the Hormouz gateway (OpenAI-compatible) via env vars:
+Where each piece is defined (the LLMTestCase in main()):
+  input           = system prompt + BEFORE photo + reference examples
+                    (exactly what the app gave the image model)
+  actual_output   = the app-generated AFTER photo   <- what we grade
+  expected_output = the REAL after photo of the same patient (ground truth)
 
+Files live in eval/multi4/ (gitignored: real patient photos) and
+examples/ (reference pairs). To grade a new case, replace those files.
+
+Run (judge = vision model on the Hormouz gateway, same key as app .env):
     pip install deepeval
-    set AI_GATEWAY_API_KEY=...        (same key as the app .env)
     python scripts/deepeval_after_eval.py
-
-Optional: AI_GATEWAY_BASE_URL, AI_VISION_MODEL (defaults match app.py).
 """
 import os
 import sys
 
-BASE = os.path.join(os.path.dirname(__file__), "..", "eval", "multi4")
-EXAMPLES = os.path.join(os.path.dirname(__file__), "..", "examples")
-
-os.environ.setdefault("OPENAI_BASE_URL",
-                      os.getenv("AI_GATEWAY_BASE_URL", "https://api.hormouz.net/v1"))
-if os.getenv("AI_GATEWAY_API_KEY"):
-    os.environ.setdefault("OPENAI_API_KEY", os.environ["AI_GATEWAY_API_KEY"])
-JUDGE_MODEL = os.getenv("AI_VISION_MODEL", "google/gemini-3.1-flash-lite")
-
-from deepeval import evaluate
-from deepeval.metrics import MultimodalGEval
-from deepeval.test_case import MLLMImage, MLLMTestCase, MLLMTestCaseParams
+ROOT = os.path.join(os.path.dirname(__file__), "..")
+CASE = os.path.join(ROOT, "eval", "multi4")
+EXAMPLES = os.path.join(ROOT, "examples")
 
 
-def img(path):
-    return MLLMImage(url=os.path.abspath(path), local=True)
+def load_env():
+    """Read KEY=VALUE lines from the project .env (no extra dependency)."""
+    path = os.path.join(ROOT, ".env")
+    if os.path.exists(path):
+        for line in open(path, encoding="utf-8"):
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                key, value = line.split("=", 1)
+                os.environ.setdefault(key.strip(), value.strip().strip('"'))
 
 
-with open(os.path.join(BASE, "system_prompt.txt"), encoding="utf-8") as f:
-    system_prompt = f.read()
+def main():
+    load_env()
+    api_key = os.getenv("AI_GATEWAY_API_KEY")
+    if not api_key:
+        sys.exit("AI_GATEWAY_API_KEY not found (put it in .env like the app).")
 
-test_case = MLLMTestCase(
-    input=[
-        "System prompt given to the image model:\n" + system_prompt,
-        "BEFORE photo of the patient:",
-        img(os.path.join(BASE, "before.jpg")),
-        "Reference example pairs (other patients, lip/cheek/chin/jawline):",
-        img(os.path.join(EXAMPLES, "lip_real05_before.jpg")),
-        img(os.path.join(EXAMPLES, "lip_real05_after.jpg")),
-        img(os.path.join(EXAMPLES, "cheek-filler_real_before.jpg")),
-        img(os.path.join(EXAMPLES, "cheek-filler_real_after.jpg")),
-    ],
-    actual_output=[
-        "App-generated AFTER photo:",
-        img(os.path.join(BASE, "app_after.jpg")),
-    ],
-    expected_output=[
-        "REAL after photo of the same patient after lip filler, cheek "
-        "filler, chin filler and jawline filler (clothing/makeup differ; "
-        "ignore that):",
-        img(os.path.join(BASE, "real_after.jpg")),
-    ],
-)
+    from deepeval import evaluate
+    from deepeval.metrics import GEval
+    from deepeval.models import OpenAIModel
+    from deepeval.test_case import LLMTestCase, MLLMImage, SingleTurnParams
 
-criteria = (
-    "Score how close the app-generated AFTER photo is to the REAL after "
-    "photo, zone by zone: lip fullness, cheek fullness/lift, chin "
-    "projection, jawline definition. Penalize any change the prompt "
-    "forbade: noticeable skin texture smoothing or tone change "
-    "(slightly enhanced makeup is allowed), identity "
-    "drift, background/clothing/lighting change. Ignore clothing, "
-    "headscarf and lipstick differences in the real photo. A score of 1 "
-    "means each treated zone changed by the same amount as reality and "
-    "nothing else changed; 0 means the changes are unrelated to reality."
-)
+    def img(path):
+        # MLLMImage stringifies to a slug deepeval swaps for the real
+        # image when it builds the judge prompt.
+        return str(MLLMImage(url=os.path.abspath(path), local=True))
 
-metric = MultimodalGEval(
-    name="After-photo realism vs real result",
-    criteria=criteria,
-    evaluation_params=[
-        MLLMTestCaseParams.INPUT,
-        MLLMTestCaseParams.ACTUAL_OUTPUT,
-        MLLMTestCaseParams.EXPECTED_OUTPUT,
-    ],
-    threshold=0.7,
-    model=JUDGE_MODEL,
-)
+    with open(os.path.join(CASE, "system_prompt.txt"), encoding="utf-8") as f:
+        system_prompt = f.read()
 
-if __name__ == "__main__":
-    if not os.getenv("OPENAI_API_KEY"):
-        sys.exit("AI_GATEWAY_API_KEY is not set — the judge model needs it.")
+    test_case = LLMTestCase(
+        input=(
+            "System prompt given to the image model:\n" + system_prompt
+            + "\nBEFORE photo of the patient: "
+            + img(os.path.join(CASE, "before.jpg"))
+            + "\nReference example pairs (other patients): lip "
+            + img(os.path.join(EXAMPLES, "lip_real05_before.jpg"))
+            + img(os.path.join(EXAMPLES, "lip_real05_after.jpg"))
+            + " cheek "
+            + img(os.path.join(EXAMPLES, "cheek-filler_real_before.jpg"))
+            + img(os.path.join(EXAMPLES, "cheek-filler_real_after.jpg"))
+        ),
+        actual_output=(
+            "App-generated AFTER photo: "
+            + img(os.path.join(CASE, "app_after.jpg"))
+        ),
+        expected_output=(
+            "REAL after photo of the same patient after lip filler, cheek "
+            "filler, chin filler and jawline filler (clothing/makeup "
+            "differ; ignore that): "
+            + img(os.path.join(CASE, "real_after.jpg"))
+        ),
+    )
+
+    judge = OpenAIModel(
+        model=os.getenv("AI_VISION_MODEL", "google/gemini-3.1-flash-lite"),
+        base_url=os.getenv("AI_GATEWAY_BASE_URL", "https://api.hormouz.net/v1"),
+        api_key=api_key,
+    )
+    metric = GEval(
+        name="After-photo realism vs real result",
+        criteria=(
+            "Score how close the app-generated AFTER photo (actual_output) "
+            "is to the REAL after photo (expected_output), zone by zone: "
+            "lip fullness, cheek fullness/lift, chin projection, jawline "
+            "definition. Penalize any change the prompt forbade: "
+            "noticeable skin texture smoothing or tone change (slightly "
+            "enhanced makeup is allowed), identity drift, "
+            "background/clothing/lighting change. Ignore clothing, "
+            "headscarf and lipstick differences in the real photo. "
+            "1 = each treated zone changed by the same amount as reality "
+            "and nothing else changed; 0 = unrelated to reality."
+        ),
+        evaluation_params=[
+            SingleTurnParams.INPUT,
+            SingleTurnParams.ACTUAL_OUTPUT,
+            SingleTurnParams.EXPECTED_OUTPUT,
+        ],
+        threshold=0.7,
+        model=judge,
+    )
+
     evaluate(test_cases=[test_case], metrics=[metric])
     print("Score:", metric.score)
     print("Reason:", metric.reason)
+
+
+if __name__ == "__main__":
+    main()
